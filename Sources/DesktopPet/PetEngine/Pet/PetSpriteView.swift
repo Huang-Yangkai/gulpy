@@ -6,11 +6,13 @@ public final class PetSpriteView: SKView {
     /// A click that turned out to be a single one. Delivered after the system's double-click
     /// interval, so that a second click can still be told apart. Give feedback in `onPress` instead.
     public var onPrimaryClick: (() -> Void)?
-    /// The moment the pointer goes down on the pet: where click feedback belongs, so it never waits.
-    public var onPress: (() -> Void)?
+    /// The moment the pointer goes down on the pet, with the point in window coordinates: where
+    /// click feedback belongs, so it never waits.
+    public var onPress: ((CGPoint) -> Void)?
     public var onDoubleClick: (() -> Void)?
     public var menuProvider: (() -> NSMenu?)?
-    public var onDragBegan: (() -> Void)?
+    /// The pointer started to move the pet; the point is where it went down on it.
+    public var onDragBegan: ((CGPoint) -> Void)?
     public var onDragEnded: (() -> Void)?
     /// Asks for the pet's size to be multiplied by the given factor (pinching, or ⌥-scrolling).
     public var onScale: ((CGFloat) -> Void)?
@@ -18,6 +20,8 @@ public final class PetSpriteView: SKView {
     public var onPointerDownChanged: ((Bool) -> Void)?
 
     private var downPoint: NSPoint?
+    /// Where the pointer went down, in the window's coordinates.
+    private var downLocation: CGPoint?
     private var startingWindowOrigin: NSPoint?
     private var dragged = false
     private var pendingSingleClick: DispatchWorkItem?
@@ -52,16 +56,17 @@ public final class PetSpriteView: SKView {
         setPointerDown(true)
         protectPointerEventsForDoubleClick()
         downPoint = NSEvent.mouseLocation
+        downLocation = event.locationInWindow
         startingWindowOrigin = window?.frame.origin
         dragged = false
-        onPress?()
+        if let downLocation { onPress?(downLocation) }
     }
 
     public override func mouseDragged(with event: NSEvent) {
         guard let downPoint, let startingWindowOrigin else { return }
         let point = NSEvent.mouseLocation
         if hypot(point.x - downPoint.x, point.y - downPoint.y) > 3 {
-            if !dragged { onDragBegan?() }
+            if !dragged { onDragBegan?(downLocation ?? .zero) }
             dragged = true
             window?.setFrameOrigin(NSPoint(
                 x: startingWindowOrigin.x + point.x - downPoint.x,

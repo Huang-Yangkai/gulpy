@@ -54,6 +54,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
         // Handy while working on the panel: `open -a DesktopPet --args --settings [page]`
         // opens it at launch, optionally on a given page (0 = 外观, 1 = 行为, 2 = 养成 …).
+        // And `--care feed|play|sleep|groom` does that once, shortly after launch, to see how it reacts.
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--care"),
+           index + 1 < ProcessInfo.processInfo.arguments.count,
+           let action = CareAction(rawValue: ProcessInfo.processInfo.arguments[index + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.care(action) }
+        }
+
+        // `--demo carry` lifts the pet, slides it sideways and drops it, to see how being carried looks.
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--demo"),
+           index + 1 < ProcessInfo.processInfo.arguments.count,
+           ProcessInfo.processInfo.arguments[index + 1] == "carry" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.petController?.demoCarry() }
+        }
+
         if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--settings") {
             let page = ProcessInfo.processInfo.arguments.dropFirst(index + 1).first.flatMap { Int($0) } ?? 0
             openSettings(page: page)
@@ -72,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         case .groom: engine.care()
         }
         let reaction = action.reaction
-        petController?.playReaction(reaction.state, duration: reaction.duration)
+        petController?.playReaction(reaction.state, duration: reaction.duration, effect: action.effect)
     }
 
     @objc private func feedPet() { care(.feed) }

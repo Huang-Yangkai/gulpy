@@ -43,6 +43,16 @@ public final class PetScene: SKScene {
     private var detailsTexture: SKTexture?
     /// The body sheet as loaded from disk. Only kept while a custom colour is in use, to recolour quickly.
     private var sheetSource: CGImage?
+    /// Tells the window controller that something quick is about to move, so that it can raise the frame rate.
+    public var onQuickMotion: ((TimeInterval) -> Void)?
+    // Looking around: the face layer slides a little, towards the cursor when it is near, otherwise
+    // in a glance of its own every few seconds.
+    /// How far the face may slide, as a fraction of the body's width and height.
+    private static let lookRange = CGPoint(x: 0.035, y: 0.022)
+    private var glance: CGPoint = .zero
+    private var glanceEndsAt: TimeInterval = 0
+    private var nextGlanceAt: TimeInterval = 0
+    private var lastLookUpdate: TimeInterval?
     /// `nil` means the artwork's own colours.
     public private(set) var bodyColor: NSColor?
     private var tintWork: DispatchWorkItem?
@@ -71,11 +81,26 @@ public final class PetScene: SKScene {
     private var spriteBottomPadding: CGFloat { size.height / 23 }
     /// Width ÷ height of one cell of the sprite sheet.
     private var cellAspect: CGFloat = 1
+    /// Where the body is in the frame (see `PetManifest.body`). The whole frame until a pack says.
+    private var bodyRect = PetRect(x: 0, y: 0, width: 1, height: 1)
+    /// How many times the room left in the window the frame has to be drawn at, so that the body
+    /// takes up the share of the window it always had.
+    private var frameScale: CGFloat = 1
+    /// The share of the window's height that the body is drawn at.
+    private static let bodyShare: CGFloat = 0.44
+
+    private var bodyHeight: CGFloat { sprite.size.height * CGFloat(bodyRect.height) }
+    private var bodyWidth: CGFloat { sprite.size.width * CGFloat(bodyRect.width) }
+    /// The body's base line in scene coordinates, with the pet standing on the ground.
+    private var bodyBase: CGFloat { spriteBottomPadding + sprite.size.height * CGFloat(bodyRect.y) }
 
     public override init(size: CGSize) {
         super.init(size: size)
         scaleMode = .resizeFill
         backgroundColor = .clear
+        shadowAnchor.addChild(shadowSprite)
+        shadowAnchor.zPosition = -1
+        addChild(shadowAnchor)
         sprite.anchorPoint = CGPoint(x: 0.5, y: 0.08)
         sprite.position = CGPoint(x: size.width / 2, y: spriteBottomPadding)
         addChild(sprite)
@@ -93,6 +118,8 @@ public final class PetScene: SKScene {
             throw PetPackageError.missingSprite
         }
         self.character = character
+        bodyRect = character.manifest.body ?? PetRect(x: 0, y: 0, width: 1, height: 1)
+        frameScale = character.manifest.body.map { Self.bodyShare / CGFloat($0.height) } ?? 1
         sheetURL = character.spriteSheetURL
         let filtering = filteringMode(for: character.manifest)
         if let detailsURL = character.detailsSheetURL, let detailsImage = NSImage(contentsOf: detailsURL) {
@@ -104,6 +131,8 @@ public final class PetScene: SKScene {
         }
         details.isHidden = detailsTexture == nil
         sheetSource = nil
+        jelly.calmDown()
+        lastJellyWindowOrigin = nil
         sheetTexture = Self.bodyTexture(from: character.spriteSheetURL, tintedTo: bodyColor,
                                         baseHex: character.manifest.tintBaseColor, filtering: filtering, source: &sheetSource)
         // Eye tracking redraws parts of the sheet, so only packs that use it keep the full-size image.
@@ -121,10 +150,12 @@ public final class PetScene: SKScene {
     /// Fits the character to the scene's current size. Also called after the window is resized.
     public func relayout() {
         guard character != nil, sheetTexture != nil else { return }
-        // Room under the feet for the shadow, and the same amount of air above the head.
-        let targetHeight = size.height - spriteBottomPadding * 2
+        // Room under the feet for the shadow, and the same amount of air above the head. A frame
+        // with margins around the body is drawn larger, so that the body itself keeps its size.
+        let targetHeight = (size.height - spriteBottomPadding * 2) * frameScale
         sprite.size = CGSize(width: targetHeight * cellAspect, height: targetHeight)
         details.size = sprite.size
+        layoutShadow()
         setState(visualState)
     }
 
@@ -148,7 +179,9 @@ public final class PetScene: SKScene {
 
     /// How solid the pet is: 1 is fully opaque, lower values let the desktop show through.
     public func setOpacity(_ opacity: Double) {
-        sprite.alpha = CGFloat(min(max(opacity, 0), 1))
+        shadowOpacity = CGFloat(min(max(opacity, 0), 1))
+        sprite.alpha = shadowOpacity
+        shadowAnchor.alpha = shadowOpacity
     }
 
     private func applyBodyColor() {
@@ -213,6 +246,15 @@ public final class PetScene: SKScene {
         visualState = state
         sprite.removeAllActions()
         resetSpritePose()
+        // The shadow follows along: faint and small while carried, otherwise on the ground.
+        shadowSprite.removeAction(forKey: "shadow")
+        if isCarried {
+            shadowSprite.setScale(0.72)
+            shadowSprite.alpha = 0.5
+        } else {
+            shadowSprite.setScale(1)
+            shadowSprite.alpha = 1
+        }
         applyFrameTextures()
 
         switch state {
@@ -254,6 +296,14 @@ public final class PetScene: SKScene {
                 node.yScale = pose.yScale
             }
             sprite.run(.repeatForever(walkCycle), withKey: "walk-motion")
+            // In step with the two frames: the body is up in the first, and lands in the second.
+            // So the shadow shrinks and fades, then spreads out again under the landing.
+            shadowSprite.run(.repeatForever(.sequence([
+                .group([.scale(to: 0.74, duration: 0.05), .fadeAlpha(to: 0.5, duration: 0.05)]),
+                .wait(forDuration: 0.22),
+                .group([.scale(to: 1.06, duration: 0.09), .fadeAlpha(to: 1, duration: 0.09)]),
+                .scale(to: 1, duration: 0.24),
+            ])), withKey: "shadow")
         case .happy:
             let up = SKAction.moveBy(x: 0, y: 9, duration: 0.14)
             up.timingMode = .easeOut
@@ -293,22 +343,302 @@ public final class PetScene: SKScene {
         onVisualStateChange?(state)
     }
 
-    public func playClickReaction() {
-        sprite.removeAction(forKey: "click")
-        // Long enough to read as a bounce even in the first frames, which may still run at 30 fps.
-        let squash = SKAction.group([
-            .scaleX(to: 1.10, duration: 0.10),
-            .scaleY(to: 0.90, duration: 0.10)
+    /// The body sprite: for tests and for whoever needs to look at it.
+    var body: SKSpriteNode { sprite }
+
+    // MARK: - Ground shadow
+
+    /// A soft shadow on the ground under the pet. It is drawn here rather than in the artwork, so
+    /// that it can stay behind while the pet hops or is picked up.
+    let shadowSprite = SKSpriteNode(texture: PetScene.shadowTexture())
+    private let shadowAnchor = SKNode()
+    private var shadowOpacity: CGFloat = 1
+
+    /// A soft black disc, squashed into a flat ellipse by the sprite's size.
+    private static func shadowTexture() -> SKTexture {
+        let side = 64
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let gradient = CGGradient(colorsSpace: colorSpace, colors: [CGColor(gray: 0, alpha: 0.30), CGColor(gray: 0, alpha: 0.16), CGColor(gray: 0, alpha: 0)] as CFArray, locations: [0, 0.55, 1])!
+        let middle = CGPoint(x: side / 2, y: side / 2)
+        context.drawRadialGradient(gradient, startCenter: middle, startRadius: 0, endCenter: middle,
+                                   endRadius: CGFloat(side) / 2, options: [])
+        return SKTexture(cgImage: context.makeImage()!)
+    }
+
+    /// The shadow's centre, in scene coordinates.
+    var shadowMiddleY: CGFloat { shadowSprite.convert(.zero, to: self).y }
+
+    /// Puts the shadow on the ground under the body, whatever size the pet has.
+    private func layoutShadow() {
+        guard sprite.size.height > 0 else { return }
+        // Just under the body's base and nearly as wide as the body (measured on the bundled artwork).
+        shadowAnchor.position = CGPoint(x: size.width / 2, y: bodyBase - bodyHeight * 0.078)
+        shadowSprite.size = CGSize(width: bodyWidth * 0.9, height: bodyHeight * 0.133)
+    }
+
+    // MARK: - Soft body
+
+    /// The soft body that makes the pet wobble (see `JellyField`): a grid of springs drawn as a
+    /// warp over the body and, with the same warp, over the face, so that the two stay together.
+    var jelly = JellyField()
+    private var lastJellyUpdate: TimeInterval?
+    private var lastJellyWindowOrigin: CGPoint?
+    /// Whether the pointer is holding the pet up right now.
+    public private(set) var isCarried = false
+    /// How high the body floats above the ground: while carried, otherwise zero.
+    private var lift: CGFloat = 0
+
+    /// Whether the body is out of shape or still moving.
+    public var isJiggling: Bool { jelly.isActive }
+    /// How far the most displaced point of the body is from its place, as a fraction of the body's
+    /// size. Zero when the body is in its own shape.
+    public var deformation: CGFloat { jelly.largestOffset }
+
+    /// A finger on the body. With `windowPoint` it is poked right there and the dent travels
+    /// through the body; without, the whole body is jolted.
+    public func playClickReaction(at windowPoint: CGPoint? = nil) {
+        if let windowPoint, let unit = unitPoint(forWindow: windowPoint) {
+            jelly.poke(at: unit, strength: 4)
+        } else {
+            jelly.bump(downwards: 3)
+        }
+        onQuickMotion?(1.4)
+    }
+
+    /// A jolt through the body, as after a landing or when it fidgets: it squashes, bulges out
+    /// and swings back.
+    public func playWobble(intensity: CGFloat = 1) {
+        jelly.bump(downwards: 2.4 * intensity)
+        onQuickMotion?(1.4)
+    }
+
+    /// The pointer grabbed the pet at `windowPoint` and is moving it: from now on that point
+    /// follows the mouse and the rest of the body swings after it. Call `endCarry` when it is
+    /// let go.
+    public func startCarry(at windowPoint: CGPoint) {
+        guard !isCarried else { return }
+        isCarried = true
+        jelly.hold(at: unitPoint(forWindow: windowPoint) ?? CGPoint(x: 0.5, y: 0.6))
+        sprite.removeAction(forKey: "breathing")
+        if visualState == .sleepy { sprite.removeAction(forKey: "motion") }
+
+        let floor = spriteBottomPadding
+        let start = sprite.position.y - floor
+        let height = bodyHeight * 0.102
+        lift = height
+        let riseTime: TimeInterval = 0.18
+        let rise = SKAction.customAction(withDuration: riseTime) { node, elapsedTime in
+            let t = CGFloat(min(elapsedTime / riseTime, 1))
+            // Eases out with a small overshoot, the way something picked up by hand does.
+            let c1: CGFloat = 1.70158
+            let eased = 1 + (c1 + 1) * pow(t - 1, 3) + c1 * pow(t - 1, 2)
+            node.position = CGPoint(x: node.position.x, y: floor + start + (height - start) * eased)
+        }
+        // Lifted by one point, the rest of the body hangs a little lower: stretched, not squeezed.
+        let stretch = SKAction.sequence([
+            .scaleX(to: 0.96, y: 1.05, duration: 0.10),
+            .scaleX(to: 0.98, y: 1.025, duration: 0.30),
         ])
-        let spring = SKAction.group([
-            .scaleX(to: 1.0, duration: 0.22),
-            .scaleY(to: 1.0, duration: 0.22)
-        ])
-        spring.timingMode = .easeOut
-        sprite.run(.sequence([squash, spring]), withKey: "click")
+        sprite.run(.group([rise, stretch]), withKey: "carry")
+        shadowSprite.run(.group([.scale(to: 0.72, duration: 0.18), .fadeAlpha(to: 0.5, duration: 0.18)]), withKey: "shadow")
+        onQuickMotion?(0.5)
+    }
+
+    /// Let go: it falls back onto the ground, which it lands on with a jolt.
+    public func endCarry() {
+        guard isCarried else { return }
+        isCarried = false
+        sprite.removeAction(forKey: "carry")
+        shadowSprite.removeAction(forKey: "shadow")
+
+        let floor = spriteBottomPadding
+        let height = max(sprite.position.y - floor, 0)
+        lift = 0
+        // Free fall from the height it was held at; never shorter than a blink, so it reads as a drop.
+        let fallTime = max(Double((2 * height / 2600).squareRoot()), 0.06)
+        let fall = SKAction.customAction(withDuration: fallTime) { node, elapsedTime in
+            let t = CGFloat(min(elapsedTime / fallTime, 1))
+            node.position = CGPoint(x: node.position.x, y: floor + height * (1 - t * t))
+        }
+        let relax = SKAction.scaleX(to: 1, y: 1, duration: fallTime)
+        sprite.run(.group([fall, relax]), withKey: "carry")
+        shadowSprite.run(.group([.scale(to: 1, duration: fallTime), .fadeAlpha(to: 1, duration: fallTime)]), withKey: "shadow")
+
+        // The speed it arrives at, in body heights per second.
+        let landing = max(CGFloat((2 * 2600 * Double(height)).squareRoot()) / bodyHeight, 1.4)
+        DispatchQueue.main.asyncAfter(deadline: .now() + fallTime + 0.01) { [weak self] in
+            // It may have been picked up again in the meantime; then there is nothing to land.
+            guard let self, !self.isCarried else { return }
+            self.sprite.removeAction(forKey: "carry")
+            self.jelly.stand()
+            self.jelly.bump(downwards: landing)
+            self.onQuickMotion?(1.6)
+        }
+        onQuickMotion?(fallTime + 1.8)
+    }
+
+    /// Runs the soft body for this frame: tells it how the window moved, lets it swing, and draws
+    /// the shape it is in now.
+    private func updateJelly(currentTime: TimeInterval) {
+        guard let window = view?.window else { return }
+        let step = lastJellyUpdate.map { min(max(currentTime - $0, 0), 0.1) } ?? 1.0 / 60
+        lastJellyUpdate = currentTime
+        let origin = CGPoint(x: window.frame.minX, y: window.frame.minY)
+        var speed: CGVector?
+        if let previous = lastJellyWindowOrigin {
+            // Points per second: the body feels changes in this, not the movement itself.
+            speed = CGVector(dx: (origin.x - previous.x) / CGFloat(step), dy: (origin.y - previous.y) / CGFloat(step))
+        }
+        lastJellyWindowOrigin = origin
+        jelly.advance(by: step, windowVelocity: speed, bodySize: sprite.size)
+        applyWarp()
+    }
+
+    /// Warps the body and the face into the soft body's current shape while it is out of shape,
+    /// and goes back to plain drawing once it has come to rest.
+    private func applyWarp() {
+        if jelly.isActive {
+            let geometry = jelly.warpGeometry()
+            sprite.warpGeometry = geometry
+            details.warpGeometry = geometry
+        } else if sprite.warpGeometry != nil {
+            sprite.warpGeometry = nil
+            details.warpGeometry = nil
+        }
+    }
+
+    /// A point in window coordinates, as a point of the sprite's grid (0…1 from its bottom-left).
+    private func unitPoint(forWindow windowPoint: CGPoint) -> CGPoint? {
+        guard let window = view?.window, sprite.size.width > 0, sprite.size.height > 0 else { return nil }
+        let local = sprite.convert(convertPoint(fromView: windowPoint), from: self)
+        return CGPoint(
+            x: (local.x + sprite.anchorPoint.x * sprite.size.width) / sprite.size.width,
+            y: (local.y + sprite.anchorPoint.y * sprite.size.height) / sprite.size.height
+        )
+    }
+
+    // MARK: - Rising symbols
+
+    /// Lets a few small symbols rise from the pet and fade away, e.g. hearts after a meal.
+    public func emit(_ symbol: String, color: NSColor, count: Int = 6) {
+        guard let image = Self.symbolImage(symbol, color: color) else { return }
+        let texture = SKTexture(cgImage: image)
+        let bottom = sprite.position.y - sprite.anchorPoint.y * sprite.size.height + sprite.size.height * CGFloat(bodyRect.y)
+        for index in 0..<max(count, 1) {
+            let particle = SKSpriteNode(texture: texture)
+            let side = bodyHeight * CGFloat.random(in: 0.23...0.36)
+            particle.size = CGSize(width: side, height: side)
+            particle.alpha = 0
+            particle.zPosition = 10
+            particle.position = CGPoint(
+                x: sprite.position.x + CGFloat.random(in: -0.35...0.35) * bodyWidth,
+                y: bottom + CGFloat.random(in: -0.18...0.5) * bodyHeight
+            )
+            addChild(particle)
+
+            let life = Double.random(in: 0.9...1.3)
+            let movement = SKAction.group([
+                SKAction.moveBy(x: CGFloat.random(in: -0.15...0.15) * bodyWidth,
+                                y: CGFloat.random(in: 0.5...0.96) * bodyHeight, duration: life),
+                SKAction.sequence([
+                    .fadeAlpha(to: 1, duration: 0.15),
+                    .wait(forDuration: max(life - 0.45, 0.1)),
+                    .fadeAlpha(to: 0, duration: 0.3),
+                ]),
+                SKAction.sequence([.scale(to: 1.15, duration: life * 0.3), .scale(to: 0.8, duration: life * 0.7)]),
+            ])
+            particle.run(.sequence([.wait(forDuration: Double(index) * 0.09), movement, .removeFromParent()]))
+        }
+        onQuickMotion?(Double(count) * 0.09 + 1.4)
+    }
+
+    /// A symbol drawn in the given colour as a small transparent bitmap. SpriteKit cannot be asked to
+    /// tint a symbol image itself: it draws it black, whatever the colour and blend factor.
+    static func symbolImage(_ symbol: String, color: NSColor, pixels: Int = 96) -> CGImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 48, weight: .semibold)
+        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration),
+            image.size.width > 0, image.size.height > 0,
+            let bitmap = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ),
+            let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+
+        // Fitted into the square, keeping the symbol's own proportions.
+        let canvas = CGFloat(pixels)
+        var width = canvas, height = canvas
+        if image.size.width > image.size.height {
+            height = canvas * image.size.height / image.size.width
+        } else {
+            width = canvas * image.size.width / image.size.height
+        }
+        let rect = NSRect(x: (canvas - width) / 2, y: (canvas - height) / 2, width: width, height: height)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+        // Paints over the symbol only, wherever it is opaque.
+        (color.usingColorSpace(.sRGB) ?? color).set()
+        NSRect(x: 0, y: 0, width: canvas, height: canvas).fill(using: .sourceAtop)
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap.cgImage
+    }
+
+    // MARK: - Looking around
+
+    /// Where the face should be, in the sprite's own coordinates, for a cursor at `cursor` (screen
+    /// coordinates) and a pet whose face is at `face` (scene coordinates). Zero when the cursor is
+    /// out of reach.
+    static func lookOffset(cursor: CGPoint, face: CGPoint, bodySize: CGSize) -> CGPoint {
+        let center = face
+        let delta = CGVector(dx: cursor.x - center.x, dy: cursor.y - center.y)
+        let distance = hypot(delta.dx, delta.dy)
+        guard distance > 12 else { return .zero }
+        // Turns further away the farther the cursor is, up to a point; past its reach it looks ahead again.
+        let reach: CGFloat = 280
+        let strength = min(distance / 90, 1) * (distance <= reach ? 1 : max(0, 1 - (distance - reach) / 120))
+        guard strength > 0 else { return .zero }
+        return CGPoint(
+            x: delta.dx / distance * lookRange.x * bodySize.width * strength,
+            y: delta.dy / distance * lookRange.y * bodySize.height * strength
+        )
+    }
+
+    /// Moves the face a little towards where it should be looking. Called every frame.
+    func look(currentTime: TimeInterval, cursor: CGPoint) {
+        // The cursor comes in screen coordinates, so the face has to be expressed in those too.
+        guard !details.isHidden, let window = view?.window else { return }
+        let face = window.convertPoint(toScreen: CGPoint(x: size.width / 2, y: bodyBase + bodyHeight * 0.47))
+        var target = CGPoint.zero
+        if visualState == .idle || visualState == .happy || visualState == .talking || visualState == .confused
+            || visualState == .hungry || visualState == .bored {
+            target = Self.lookOffset(cursor: cursor, face: face, bodySize: sprite.size)
+        }
+        if target == .zero, visualState == .idle {
+            // Nobody nearby: every few seconds a short glance in a direction of its own.
+            if currentTime >= nextGlanceAt {
+                glance = CGPoint(x: CGFloat.random(in: -1...1), y: CGFloat.random(in: -0.4...0.6))
+                glanceEndsAt = currentTime + Double.random(in: 0.5...1.1)
+                nextGlanceAt = glanceEndsAt + Double.random(in: 2.5...6)
+            }
+            if currentTime >= glanceEndsAt { glance = .zero }
+            target = CGPoint(x: glance.x * Self.lookRange.x * sprite.size.width,
+                             y: glance.y * Self.lookRange.y * sprite.size.height)
+        }
+        // Ease towards it rather than snapping, whatever the frame rate: it settles in about a quarter of a second.
+        let step = lastLookUpdate.map { min(max(currentTime - $0, 0), 0.1) } ?? 1.0 / 60
+        lastLookUpdate = currentTime
+        let blend = CGFloat(1 - pow(0.002, step))
+        details.position = CGPoint(x: details.position.x + (target.x - details.position.x) * blend,
+                                   y: details.position.y + (target.y - details.position.y) * blend)
     }
 
     public override func update(_ currentTime: TimeInterval) {
+        updateJelly(currentTime: currentTime)
+        look(currentTime: currentTime, cursor: NSEvent.mouseLocation)
         guard eyeVisibleStates.contains(visualState.rawValue),
               eyeTrackingConfig != nil,
               let window = view?.window,
@@ -629,7 +959,7 @@ public final class PetScene: SKScene {
         // The extra padding also protects feet during walk/rotation animations.
         sprite.position = CGPoint(
             x: size.width / 2,
-            y: sprite.anchorPoint.y * sprite.size.height + spriteBottomPadding
+            y: sprite.anchorPoint.y * sprite.size.height + spriteBottomPadding + lift
         )
         sprite.zRotation = 0
         sprite.xScale = 1

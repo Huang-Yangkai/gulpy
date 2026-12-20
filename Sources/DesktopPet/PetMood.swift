@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 extension PetVisualState {
@@ -35,6 +36,17 @@ enum CareAction: String, CaseIterable, Identifiable {
         case .play: return "party.popper"
         case .sleep: return "moon.zzz"
         case .groom: return "heart"
+        }
+    }
+
+    /// What floats up from the pet afterwards: an SF Symbol and its colour. The colours are given
+    /// explicitly in sRGB: SpriteKit draws dynamic system colours as black.
+    var effect: (symbol: String, color: NSColor) {
+        switch self {
+        case .feed: return ("heart.fill", NSColor(hex: "#FF5A6E")!)
+        case .play: return ("sparkle", NSColor(hex: "#FFC53D")!)
+        case .sleep: return ("moon.zzz.fill", NSColor(hex: "#8E9BFF")!)
+        case .groom: return ("sparkles", NSColor(hex: "#40D6C8")!)
         }
     }
 

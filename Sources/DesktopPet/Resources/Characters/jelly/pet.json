@@ -4,6 +4,12 @@
   "spriteSheet": "spritesheet.png",
   "detailsSheet": "details.png",
   "tintBaseColor": "#7AE0BA",
+  "body": {
+    "x": 0.18333333333333332,
+    "y": 0.1640378548895899,
+    "width": 0.6333333333333334,
+    "height": 0.514826498422713
+  },
   "pixelArt": false,
   "grid": {
     "columns": 6,

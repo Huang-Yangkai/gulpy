@@ -37,6 +37,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private var roamVelocity = CGVector.zero
     private var lastRoamUpdateTime: TimeInterval?
     private var frameRateResetTask: DispatchWorkItem?
+    private var resizeSettleTask: DispatchWorkItem?
     /// The frame rate SpriteKit and the display link are running at right now.
     public private(set) var framesPerSecond = PetWindowController.activeFrameRate
 
@@ -69,25 +70,26 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
         // Feedback comes on the press. Waiting for mouse-up and then for the double-click
         // interval (upstream's way of telling a click from a double-click) felt like a lag of half a second.
-        spriteView.onPress = { [weak self] in
+        spriteView.onPress = { [weak self] point in
             guard let self else { return }
-            self.scene.playClickReaction()
+            self.scene.playClickReaction(at: point)
             if self.preferences.clickSound { NSSound(named: NSSound.Name("Pop"))?.play() }
             self.requestActiveFrameRate(for: 0.6)
         }
         spriteView.onPrimaryClick = { [weak self] in self?.onPrimaryClick?() }
         spriteView.onDoubleClick = { [weak self] in
-            self?.scene.playClickReaction()
+            self?.scene.playClickReaction(at: nil)
             self?.onDoubleClick?()
         }
         spriteView.menuProvider = { [weak self] in self?.menuProvider?() }
-        spriteView.onDragBegan = { [weak self] in self?.beginUserDrag() }
+        spriteView.onDragBegan = { [weak self] point in self?.beginUserDrag(at: point) }
         spriteView.onDragEnded = { [weak self] in self?.endUserDrag() }
         spriteView.onScale = { [weak self] factor in
             self?.setScale((self?.scale ?? 1) * factor)
         }
         spriteView.onPointerDownChanged = { [weak self] _ in self?.updateFrameRate() }
         scene.onVisualStateChange = { [weak self] _ in self?.updateFrameRate() }
+        scene.onQuickMotion = { [weak self] duration in self?.requestActiveFrameRate(for: duration + 0.1) }
 
         let displayLink = window.displayLink(target: self, selector: #selector(displayLinkDidFire(_:)))
         displayLink.preferredFrameRateRange = Self.frameRateRange(Self.activeFrameRate)
@@ -144,6 +146,13 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         homeOrigin = window.frame.origin
         persistHomeOrigin()
         scheduleRoam(after: 1.5)
+
+        // A soft body settles after being stretched. While a slider is still being dragged the size
+        // keeps changing, so wait for it to come to rest first.
+        resizeSettleTask?.cancel()
+        let settle = DispatchWorkItem { [weak self] in self?.scene.playWobble(intensity: 0.6) }
+        resizeSettleTask = settle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: settle)
     }
 
     // MARK: - Appearance and reactions
@@ -179,10 +188,11 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     /// Shows a short one-off reaction (joy after a meal, a nap, …), then returns to the resting state.
     /// A walk in progress is cut short; the pet stays where it is until its next stroll.
-    public func playReaction(_ state: PetVisualState, duration: TimeInterval) {
+    public func playReaction(_ state: PetVisualState, duration: TimeInterval, effect: (symbol: String, color: NSColor)? = nil) {
         cancelRoaming()
         isPerformingActivity = true
         scene.setState(state)
+        if let effect { scene.emit(effect.symbol, color: effect.color) }
         requestActiveFrameRate(for: duration + 0.2)
         scheduleActivityTimer(after: duration) { [weak self] in
             self?.completeActivityStep()
@@ -351,15 +361,42 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Activity
 
-    private func beginUserDrag() {
+    private func beginUserDrag(at point: CGPoint) {
         cancelRoaming()
+        scene.startCarry(at: point)
     }
 
     private func endUserDrag() {
         homeOrigin = window.frame.origin
         persistHomeOrigin()
-        scene.setState(restingState)
+        // Let go: it drops back onto the ground and lands with a wobble.
+        scene.endCarry()
         scheduleRoam(after: 2.5)
+    }
+
+    /// For checking what being carried looks like without a mouse: picks the pet up where a hand
+    /// would, shakes it left and right, holds still while it settles, and lets go. The same code
+    /// path as a real drag, only the movement comes from a timer.
+    public func demoCarry() {
+        let start = window.frame.origin
+        let grab = NSPoint(x: window.frame.width / 2, y: window.frame.height * 0.62)
+        beginUserDrag(at: grab)
+        var step = 0
+        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self else { timer.invalidate(); return }
+                step += 1
+                let time = CGFloat(step) / 120
+                // Three shakes in 1.2 s that fade out, then 1.2 s of holding still.
+                let shake = time < 1.2 ? sin(time * 5 * .pi) * (1 - time / 1.4) * 55 : 0
+                self.window.setFrameOrigin(NSPoint(x: start.x + shake, y: start.y))
+                if step >= 312 {
+                    timer.invalidate()
+                    self.endUserDrag()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func persistHomeOrigin() {
@@ -393,8 +430,16 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         }
         isPerformingActivity = true
         let choice = Int.random(in: 0..<100)
-        if choice < 45 {
+        if choice < 40 {
             beginRoam()
+            return
+        }
+        if choice >= 88 {
+            // A soft body's way of fidgeting: it simply wobbles where it stands.
+            scene.playWobble(intensity: 0.8)
+            scheduleActivityTimer(after: 0.9) { [weak self] in
+                self?.completeActivityStep()
+            }
             return
         }
 
@@ -403,10 +448,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         // A pet that is hungry, bored or unwell grumbles instead of laughing.
         let cheerful = restingState == .idle
         switch choice {
-        case 45..<67:
+        case 40..<62:
             state = cheerful ? .happy : .talking
             duration = cheerful ? 1.15 : 1.0
-        case 67..<85:
+        case 62..<80:
             state = .confused
             duration = 1.35
         default:
@@ -527,8 +572,11 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             if isReturningHome {
                 isReturningHome = false
                 completeActivityStep()
+                // Back home: it lands with a wobble.
+                scene.playWobble(intensity: 0.7)
             } else {
                 scene.setState(restingState)
+                scene.playWobble(intensity: 0.5)
                 scheduleActivityTimer(after: 0.16) { [weak self] in
                     self?.startMovement(to: self?.homeOrigin ?? step.origin, returningHome: true)
                 }

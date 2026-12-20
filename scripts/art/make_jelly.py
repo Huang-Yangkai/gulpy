@@ -20,9 +20,13 @@ import subprocess
 import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-CELL_W, CELL_H, COLS, ROWS = 384, 512, 6, 2
-# The sheet is rasterised at 1.5x so that the largest size offered in the menu stays sharp on Retina screens.
-SHEET_RESOLUTION = 1.5
+# One frame of the sheet. The artwork was designed on a 384x512 square, of which a frame keeps the
+# lower part (see CELL_TOP): the top of that square is empty and would only cost memory.
+CELL_W, CELL_H, COLS, ROWS = 384, 317, 6, 2
+CELL_TOP = 512 - CELL_H
+# The sheet is rasterised at 1.75x so that the largest size offered in the menu stays sharp on
+# Retina screens, even though the body is drawn small in its cell (see DRAWING_SCALE).
+SHEET_RESOLUTION = 1.75
 
 INK = "#123B2E"          # eyes and mouth
 BLUSH = "#FF7F98"
@@ -37,10 +41,29 @@ TINT_BASE_COLOR = "#7AE0BA"
 # The dome, in the pet's own coordinates: 304 wide, its base on y = 440.
 BODY = ("M40 392 C40 296 108 236 192 236 C276 236 344 296 344 392 "
         "C344 424 326 440 300 440 L84 440 C58 440 40 424 40 392 Z")
+BODY_CENTER = (192.0, 192.0)   # x of the body's middle, y of its base
 BASE_Y = 440.0
 
-# How the pet sits in a 384x512 cell: enlarged a little and standing with its base at y = 442.
-PLACE = '<g transform="translate(-19.2 -42) scale(1.1)">%s</g>'
+# How the pet sits in a 384x512 cell. The body is drawn at 0.8 of the size it was designed at,
+# so that a good margin of empty space is left around it. The app draws the cell larger to
+# compensate (see "body" in the manifest), so the pet looks the same size on screen, but being
+# soft it has room to be squashed and thrown about without running into the edge of its cell.
+DRAWING_SCALE = 0.8
+# After shrinking, the body is also moved down by BASE_DROP so that its base keeps its distance
+# from the bottom edge of the cell, as a fraction of the body's own height, as it always had:
+# the app draws the cell larger to compensate, and the pet should stand where it used to.
+BASE_DROP = 20
+# The body's base, from the top of the 384x512 square, once shrunk and dropped.
+BASE_IN_SQUARE = BASE_Y * DRAWING_SCALE + BASE_Y * (1 - DRAWING_SCALE) + BASE_DROP
+PLACE = '<g transform="translate(%.1f %.1f) scale(%.1f)">%%s</g>' % (
+    BODY_CENTER[0] * (1 - DRAWING_SCALE), BASE_IN_SQUARE - BASE_Y * DRAWING_SCALE - CELL_TOP, DRAWING_SCALE)
+
+# Where the body is in the cell, as fractions of the cell from its bottom-left corner.
+def body_rect():
+    width = 304 * DRAWING_SCALE / CELL_W
+    height = 204 * DRAWING_SCALE / CELL_H
+    return {"x": (BODY_CENTER[0] - 152 * DRAWING_SCALE) / CELL_W,
+            "y": (CELL_H - (BASE_IN_SQUARE - CELL_TOP)) / CELL_H, "width": width, "height": height}
 
 STATE_FRAMES = {
     "idle": [0] * 12 + [1],          # a blink every three seconds
@@ -81,8 +104,6 @@ DEFS = (
     f'<stop offset="1" stop-color="{BODY_SHADE}" stop-opacity="0.42"/></linearGradient>'
     '<radialGradient id="gloss"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.7"/>'
     '<stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>'
-    '<radialGradient id="floor"><stop offset="0" stop-color="#000000" stop-opacity="0.26"/>'
-    '<stop offset="1" stop-color="#000000" stop-opacity="0"/></radialGradient>'
     f'<clipPath id="j-clip"><path d="{BODY}"/></clipPath>'
 )
 
@@ -200,15 +221,15 @@ def face(expr, look=0.0):
 # ----------------------------------------------------------------------------------------------
 
 def jelly(expr="idle", squash=(1.0, 1.0), lift=0.0, look=0.0, layer="all"):
-    """One pose. `squash` stretches the body around its base, `lift` raises it off the floor,
+    """One pose. `squash` stretches the body around its base, `lift` raises it off the ground,
     `look` slides the face sideways (negative = to the left). `layer` picks the body, the
     details, or both."""
     sx, sy = squash
-    air = lift / 18.0
     s = ""
     inner = ""
     if layer != "details":
-        s += ell(192, 458, 152 * (1 - 0.22 * air), 15, "url(#floor)", f' opacity="{1 - 0.45 * air:.2f}"')
+        # No ground shadow here: the app draws it itself, so that it can stay behind while the pet
+        # hops or is picked up.
         inner += BODY_SVG
     if layer != "body":
         inner += GLOSS_SVG + face(expr, look)
@@ -311,6 +332,7 @@ def build():
         "spriteSheet": "spritesheet.png",
         "detailsSheet": "details.png",
         "tintBaseColor": TINT_BASE_COLOR,
+        "body": body_rect(),
         "pixelArt": False,
         "grid": {"columns": COLS, "rows": ROWS},
         "stateFrames": STATE_FRAMES,

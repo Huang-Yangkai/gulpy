@@ -26,7 +26,17 @@ Local changes to the upstream code:
   together, where upstream hard-coded one size.
 - Settings that upstream hard-coded (roaming range, how often the pet acts, the click sound,
   the window level) now come from `PetPreferences`.
-- Click feedback (the bounce and the sound) is given the moment the pointer goes down. Upstream
+- The pet is a soft body (`JellyField`): a grid of springs drawn over body and face as a warp.
+  It lags, bulges and swings back when the window is accelerated, so it wobbles when the mouse
+  shakes it while it is carried (`PetScene.startCarry` / `endCarry`), and every touch, landing
+  and fidget is a jolt into that same body rather than an animation of its own. The face layer
+  turns a little towards the cursor and glances around by itself; care actions raise small
+  symbols (`PetScene.emit`).
+- The ground shadow is drawn by the app as a separate node instead of being part of the artwork,
+  so that it can stay behind while the pet hops or is carried.
+- Frames of a pack may leave a margin around the pet (`body` in the manifest) that the soft body
+  can move into; the app fits that box into the window.
+- Click feedback (the wobble and the sound) is given the moment the pointer goes down. Upstream
   waited for mouse-up plus the double-click interval, which felt like a lag of half a second.
 - Frame rate follows what the pet is doing: 60 fps only for walking, bouncing and dragging,
   30 fps otherwise, and nothing at all while hidden.

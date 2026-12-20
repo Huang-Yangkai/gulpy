@@ -105,7 +105,8 @@ enum CharacterPackComposer {
             hitArea: nil,
             eyeTracking: nil,
             detailsSheet: nil,
-            tintBaseColor: nil
+            tintBaseColor: nil,
+            body: nil
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -49,6 +49,10 @@ public struct PetManifest: Codable, Equatable, Identifiable {
     public let detailsSheet: String?
     /// The body's typical colour, as #RRGGBB. Packs that state it can be recoloured at runtime.
     public let tintBaseColor: String?
+    /// Where the pet's body is inside one frame, as fractions of the frame counted from its
+    /// bottom-left corner. The app fits this box, not the whole frame, into the window, so that
+    /// artwork may leave empty space around the pet for it to move in. Optional.
+    public let body: PetRect?
 
     /// Cells to play for a state. A pack without art for a state falls back to its idle cells.
     public func frames(for state: PetVisualState) -> [Int] {
