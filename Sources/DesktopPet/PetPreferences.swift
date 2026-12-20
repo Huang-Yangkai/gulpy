@@ -1,4 +1,25 @@
+import AppKit
 import Foundation
+
+public extension NSColor {
+    /// `nil` for anything that is not #RRGGBB.
+    convenience init?(hex: String) {
+        var value: UInt64 = 0
+        guard Scanner(string: String(hex.dropFirst())).scanHexInt64(&value), hex.hasPrefix("#"), hex.count == 7 else { return nil }
+        self.init(srgbRed: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                  blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+
+    /// #RRGGBB in sRGB, dropping anything after the second digit, so that round trips are exact.
+    var hexString: String {
+        let c = usingColorSpace(.sRGB) ?? self
+        func channel(_ value: CGFloat) -> String {
+            let scaled = (Double(value) * 255).rounded() / 255
+            return String(format: "%02X", Int((scaled * 255).rounded()))
+        }
+        return "#" + channel(c.redComponent) + channel(c.greenComponent) + channel(c.blueComponent)
+    }
+}
 
 /// Everything the user can configure, in one place.
 ///
@@ -10,13 +31,16 @@ public final class PetPreferences {
     static let shared = PetPreferences()
 
     public enum Key: String, CaseIterable {
-        case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin
+        case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
+             bodyColorHex, opacity
     }
 
     public static let scaleRange: ClosedRange<Double> = 0.5...2
     public static let activityRange: ClosedRange<Double> = 0.25...2
     public static let roamRadiusRange: ClosedRange<Double> = 40...400
     public static let needsRateRange: ClosedRange<Double> = 0.25...3
+    /// Below a fifth the pet is too faint to see, let alone to click.
+    public static let opacityRange: ClosedRange<Double> = 0.2...1
 
     /// How much bigger than normal the pet is drawn. Set it through `setScale`, which keeps it in range.
     /// (A `didSet` on an observable property must not assign to that property: it would call itself.)
@@ -53,6 +77,14 @@ public final class PetPreferences {
     public var launchAtLogin: Bool {
         didSet { if launchAtLogin != oldValue { changed(.launchAtLogin) } }
     }
+    /// The pet's body colour as #RRGGBB. `nil` keeps the artwork's own colour.
+    public var bodyColorHex: String? {
+        didSet { if bodyColorHex != oldValue { changed(.bodyColorHex) } }
+    }
+    /// How solid the pet is: 1 is opaque, lower values let the desktop show through.
+    public var opacity: Double {
+        didSet { if opacity != oldValue { changed(.opacity) } }
+    }
 
     private let defaults: UserDefaults
     private var observers: [UUID: (Key) -> Void] = [:]
@@ -78,11 +110,21 @@ public final class PetPreferences {
         needsRate = Self.clamp(number(.needsRate) ?? 1, to: Self.needsRateRange)
         personality = (defaults.object(forKey: Self.defaultsKey(.personality)) as? String).flatMap(Personality.init(rawValue:))
         launchAtLogin = flag(.launchAtLogin) ?? false
+        bodyColorHex = defaults.object(forKey: Self.defaultsKey(.bodyColorHex)) as? String
+        opacity = Self.clamp(number(.opacity) ?? 1, to: Self.opacityRange)
     }
 
     /// Sets the size, keeping it inside `scaleRange`.
     public func setScale(_ value: Double) {
         scale = Self.clamp(value, to: Self.scaleRange)
+    }
+
+    /// The body colour as a colour, or `nil` for the artwork's own one.
+    public var bodyColor: NSColor? { bodyColorHex.flatMap(NSColor.init(hex:)) }
+
+    /// Sets the opacity, keeping it inside `opacityRange`.
+    public func setOpacity(_ value: Double) {
+        opacity = Self.clamp(value, to: Self.opacityRange)
     }
 
     /// Calls `handler` whenever any value changes. The returned token can be used to stop.
@@ -116,6 +158,9 @@ public final class PetPreferences {
         case .personality:
             if let personality { defaults.set(personality.rawValue, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .launchAtLogin: defaults.set(launchAtLogin, forKey: name)
+        case .bodyColorHex:
+            if let bodyColorHex { defaults.set(bodyColorHex, forKey: name) } else { defaults.removeObject(forKey: name) }
+        case .opacity: defaults.set(opacity, forKey: name)
         }
         for handler in observers.values { handler(key) }
     }

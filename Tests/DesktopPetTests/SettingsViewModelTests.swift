@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import DesktopPet
 
@@ -39,6 +40,19 @@ final class SettingsViewModelTests: XCTestCase {
         viewModel.personality = .lazy
 
         XCTAssertEqual(preferences.personality, .lazy)
+    }
+
+    @MainActor
+    func testColourPickerWritesAHexColourAndOnlyForPetsThatCanBeRecoloured() {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        let viewModel = SettingsViewModel(preferences: preferences)
+        viewModel.reloadCharacters()
+        XCTAssertTrue(viewModel.canRecolorBody, "the bundled jelly can be recoloured")
+
+        viewModel.bodyColor = Color(red: 1, green: 138.0 / 255, blue: 0)
+
+        XCTAssertEqual(preferences.bodyColorHex, "#FF8A00")
+        XCTAssertEqual(preferences.bodyColor?.hexString, "#FF8A00")
     }
 
     @MainActor

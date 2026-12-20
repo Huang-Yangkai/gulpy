@@ -103,7 +103,8 @@ final class PetBehaviorTests: XCTestCase {
         try scene.apply(character: character)
 
         XCTAssertEqual(scene.children.count, 1)
-        XCTAssertTrue(scene.children[0].children.isEmpty)
+        // The body sprite carries one child: the details layer (face, blush, highlights).
+        XCTAssertEqual(scene.children[0].children.count, 1)
 
         // The jelly stands in the lower half of its cell.
         XCTAssertTrue(scene.isOpaque(at: CGPoint(x: 105, y: 85)), "middle of the body")
@@ -171,6 +172,90 @@ final class PetBehaviorTests: XCTestCase {
 
         controller.scene.setState(.idle)
         XCTAssertEqual(controller.framesPerSecond, PetWindowController.restingFrameRate)
+    }
+
+    @MainActor
+    func testRecolorKeepsShadingAndTransparency() throws {
+        func makeImage() -> CGImage {
+            let context = CGContext(data: nil, width: 3, height: 1, bitsPerComponent: 8, bytesPerRow: 12,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.setFillColor(NSColor(hex: "#7AE0BA")!.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+            context.setFillColor(NSColor(hex: "#3ECB98")!.cgColor)
+            context.fill(CGRect(x: 1, y: 0, width: 1, height: 1))
+            return context.makeImage()!
+        }
+        let base = "#7AE0BA"
+        let original = Self.pixels(of: makeImage())
+        XCTAssertEqual(original[0], [122, 224, 186, 255])
+
+        let orange = try XCTUnwrap(PetScene.recolor(makeImage(), baseHex: base, to: NSColor(hex: "#FF8A00")!))
+        let warm = Self.pixels(of: orange)
+        XCTAssertGreaterThan(warm[0][0], 200, "takes the chosen hue")
+        XCTAssertLessThan(warm[0][2], 100)
+        XCTAssertLessThan(warm[1].prefix(3).reduce(0, +), warm[0].prefix(3).reduce(0, +), "darker areas stay darker")
+        XCTAssertEqual(warm[2][3], 0, "transparent areas stay transparent")
+
+        // Asking for the base colour itself has to leave the artwork as it is.
+        let same = try XCTUnwrap(PetScene.recolor(makeImage(), baseHex: base, to: NSColor(hex: base)!))
+        XCTAssertEqual(Self.pixels(of: same)[0], original[0])
+    }
+
+    /// RGBA values of an image, one array per pixel.
+    private static func pixels(of image: CGImage) -> [[Int]] {
+        let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let data = context.data!.assumingMemoryBound(to: UInt8.self)
+        return (0..<image.width).map { x in (0..<4).map { Int(data[x * 4 + $0]) } }
+    }
+
+    @MainActor
+    func testSavedColourAndOpacityAreThereFromLaunch() throws {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        preferences.bodyColorHex = "#FF8A00"
+        preferences.setOpacity(0.6)
+
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: preferences
+        )
+
+        XCTAssertEqual(controller.scene.bodyColor?.hexString, "#FF8A00")
+        XCTAssertEqual(try XCTUnwrap(controller.scene.children.first as? SKSpriteNode).alpha, 0.6, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testBodyColorAndOpacityFollowThePreferencesWhileRunning() throws {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: preferences
+        )
+        let sprite = try XCTUnwrap(controller.scene.children.first as? SKSpriteNode)
+        let details = try XCTUnwrap(sprite.children.first as? SKSpriteNode)
+        XCTAssertFalse(details.isHidden, "the bundled pet has a details layer")
+        XCTAssertNotNil(details.texture)
+
+        preferences.opacity = 0.5
+        XCTAssertEqual(sprite.alpha, 0.5, accuracy: 0.001)
+
+        let untinted = sprite.texture
+        preferences.bodyColorHex = "#FF8A00"
+        XCTAssertEqual(controller.scene.bodyColor?.hexString, "#FF8A00")
+        let applied = expectation(description: "recoloured sheet in use")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { applied.fulfill() }
+        wait(for: [applied], timeout: 2)
+        XCTAssertFalse(sprite.texture === untinted, "the body sheet should have been swapped for the recoloured one")
+        XCTAssertNotNil(details.texture, "the details layer keeps its own, untinted cells")
+
+        preferences.bodyColorHex = nil
+        let restored = expectation(description: "original sheet back in use")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { restored.fulfill() }
+        wait(for: [restored], timeout: 2)
+        XCTAssertNil(controller.scene.bodyColor)
+        XCTAssertEqual(sprite.alpha, 0.5, accuracy: 0.001, "changing the colour does not touch the opacity")
     }
 
     @MainActor

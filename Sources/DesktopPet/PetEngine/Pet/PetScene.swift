@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import SpriteKit
 
 struct PetWalkPose {
@@ -34,8 +35,20 @@ public final class PetScene: SKScene {
     }
 
     private let sprite = SKSpriteNode()
+    /// Face, blush and highlights, riding on top of the body so that the body can be recoloured alone.
+    private let details = SKSpriteNode()
     private var character: PetCharacter?
+    private var sheetURL: URL?
     private var sheetTexture: SKTexture?
+    private var detailsTexture: SKTexture?
+    /// The body sheet as loaded from disk. Only kept while a custom colour is in use, to recolour quickly.
+    private var sheetSource: CGImage?
+    /// `nil` means the artwork's own colours.
+    public private(set) var bodyColor: NSColor?
+    private var tintWork: DispatchWorkItem?
+    private var lastTintAt: CFAbsoluteTime = 0
+    /// Core Image must be told to work in sRGB both ways; with its defaults even "no change" shifts colours.
+    private static let tintContext = CIContext(options: [.workingColorSpace: NSColorSpace.sRGB, .outputColorSpace: NSColorSpace.sRGB])
     /// Only kept when the pack uses eye tracking, which has to redraw parts of the sheet.
     private var sheetImage: NSImage?
     /// The sheet's alpha channel at low resolution, for hit testing. Row 0 is the top row.
@@ -66,6 +79,9 @@ public final class PetScene: SKScene {
         sprite.anchorPoint = CGPoint(x: 0.5, y: 0.08)
         sprite.position = CGPoint(x: size.width / 2, y: spriteBottomPadding)
         addChild(sprite)
+        details.anchorPoint = sprite.anchorPoint
+        details.position = .zero
+        sprite.addChild(details)
     }
 
     required init?(coder aDecoder: NSCoder) {
@@ -77,9 +93,19 @@ public final class PetScene: SKScene {
             throw PetPackageError.missingSprite
         }
         self.character = character
-        let texture = SKTexture(image: image)
-        texture.filteringMode = filteringMode(for: character.manifest)
-        sheetTexture = texture
+        sheetURL = character.spriteSheetURL
+        let filtering = filteringMode(for: character.manifest)
+        if let detailsURL = character.detailsSheetURL, let detailsImage = NSImage(contentsOf: detailsURL) {
+            let texture = SKTexture(image: detailsImage)
+            texture.filteringMode = filtering
+            detailsTexture = texture
+        } else {
+            detailsTexture = nil
+        }
+        details.isHidden = detailsTexture == nil
+        sheetSource = nil
+        sheetTexture = Self.bodyTexture(from: character.spriteSheetURL, tintedTo: bodyColor,
+                                        baseHex: character.manifest.tintBaseColor, filtering: filtering, source: &sheetSource)
         // Eye tracking redraws parts of the sheet, so only packs that use it keep the full-size image.
         sheetImage = character.manifest.eyeTracking == nil ? nil : image
         gazeTextureCache.removeAll()
@@ -98,7 +124,88 @@ public final class PetScene: SKScene {
         // Room under the feet for the shadow, and the same amount of air above the head.
         let targetHeight = size.height - spriteBottomPadding * 2
         sprite.size = CGSize(width: targetHeight * cellAspect, height: targetHeight)
+        details.size = sprite.size
         setState(visualState)
+    }
+
+    // MARK: - Colour and opacity
+
+    /// Recolours the body so that its base colour takes this colour's hue, saturation and brightness.
+    /// `nil` returns to the artwork's own colour. Whatever the pack draws on top (face, blush,
+    /// highlights) is left alone, and so are packs that do not state a base colour.
+    public func setBodyColor(_ color: NSColor?) {
+        let color = color?.usingColorSpace(.sRGB)
+        guard color != bodyColor else { return }
+        bodyColor = color
+        // Colour pickers report a stream of small changes while dragged; one recolour per run-loop turn
+        // is enough, and no more than about twenty a second.
+        tintWork?.cancel()
+        let wait = max(0, 0.05 - (CFAbsoluteTimeGetCurrent() - lastTintAt))
+        let work = DispatchWorkItem { [weak self] in self?.applyBodyColor() }
+        tintWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+    }
+
+    /// How solid the pet is: 1 is fully opaque, lower values let the desktop show through.
+    public func setOpacity(_ opacity: Double) {
+        sprite.alpha = CGFloat(min(max(opacity, 0), 1))
+    }
+
+    private func applyBodyColor() {
+        guard let character, let url = sheetURL else { return }
+        lastTintAt = CFAbsoluteTimeGetCurrent()
+        if bodyColor == nil { sheetSource = nil }
+        sheetTexture = Self.bodyTexture(from: url, tintedTo: bodyColor, baseHex: character.manifest.tintBaseColor,
+                                        filtering: filteringMode(for: character.manifest), source: &sheetSource)
+        applyFrameTextures()
+    }
+
+    /// The body sheet as a texture, recoloured when the pack allows it and a colour is set.
+    /// `source` caches the sheet as loaded from disk, so that repeated recolouring skips the decoding.
+    private static func bodyTexture(from url: URL, tintedTo color: NSColor?, baseHex: String?,
+                                    filtering: SKTextureFilteringMode, source: inout CGImage?) -> SKTexture? {
+        if source == nil {
+            source = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        }
+        guard let original = source else { return nil }
+        var image = original
+        if let color, let baseHex {
+            guard let recoloured = recolor(original, baseHex: baseHex, to: color) else { return nil }
+            image = recoloured
+        }
+        let texture = SKTexture(cgImage: image)
+        texture.filteringMode = filtering
+        return texture
+    }
+
+    /// Recolours `image` so that the colour `baseHex` (#RRGGBB) takes the hue, saturation and brightness
+    /// of `color`, keeping the shading around it. Neutral pixels, such as a grey floor shadow, stay neutral.
+    static func recolor(_ image: CGImage, baseHex: String, to color: NSColor) -> CGImage? {
+        guard let base = NSColor(hex: baseHex) else { return nil }
+        let target = color.usingColorSpace(.sRGB) ?? color
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        var baseHue: CGFloat = 0, baseSaturation: CGFloat = 0, baseBrightness: CGFloat = 0
+        target.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        base.getHue(&baseHue, saturation: &baseSaturation, brightness: &baseBrightness, alpha: &alpha)
+        guard baseBrightness > 0 else { return nil }
+
+        let axis = { (x: CGFloat, y: CGFloat, z: CGFloat) in CIVector(x: x, y: y, z: z, w: 0) }
+        let lightness = brightness / baseBrightness
+        let filters: [(String, [String: Any])] = [
+            ("CIHueAdjust", [kCIInputAngleKey: (hue - baseHue) * 2 * .pi]),
+            ("CIColorControls", [kCIInputSaturationKey: saturation / max(baseSaturation, 0.01)]),
+            ("CIColorMatrix", ["inputRVector": axis(lightness, 0, 0), "inputGVector": axis(0, lightness, 0),
+                              "inputBVector": axis(0, 0, lightness), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)]),
+        ]
+        var output = CIImage(cgImage: image)
+        for (name, parameters) in filters {
+            guard let filter = CIFilter(name: name) else { return nil }
+            filter.setValue(output, forKey: kCIInputImageKey)
+            for (key, value) in parameters { filter.setValue(value, forKey: key) }
+            guard let next = filter.outputImage else { return nil }
+            output = next
+        }
+        return tintContext.createCGImage(output, from: output.extent, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
     }
 
     public func setState(_ state: PetVisualState) {
@@ -372,23 +479,28 @@ public final class PetScene: SKScene {
             return makeTexture(index: index, manifest: character.manifest, sheet: sheetTexture)
         }
         guard !textures.isEmpty else { return }
+        var frameDuration = character.manifest.frameDuration
+        if visualState == .walkLeft || visualState == .walkRight {
+            frameDuration = character.manifest.walkFrameDuration ?? frameDuration
+        }
+        let timePerFrame = max(frameDuration, 0.08)
+
+        // Body and details animate in step: same cells, same timing, started in the same turn.
+        if let detailsTexture {
+            let detailTextures = frameIndices.compactMap { makeTexture(index: $0, manifest: character.manifest, sheet: detailsTexture) }
+            if let first = detailTextures.first {
+                details.removeAction(forKey: "frames")
+                details.texture = first
+                if detailTextures.count > 1 {
+                    details.run(.repeatForever(SKAction.animate(with: detailTextures, timePerFrame: timePerFrame, resize: false, restore: false)), withKey: "frames")
+                }
+            }
+        }
 
         sprite.removeAction(forKey: "frames")
         sprite.texture = textures[0]
         if textures.count > 1 {
-            let frameDuration: TimeInterval
-            if visualState == .walkLeft || visualState == .walkRight {
-                frameDuration = character.manifest.walkFrameDuration
-                    ?? character.manifest.frameDuration
-            } else {
-                frameDuration = character.manifest.frameDuration
-            }
-            let animation = SKAction.animate(
-                with: textures,
-                timePerFrame: max(frameDuration, 0.08),
-                resize: false,
-                restore: false
-            )
+            let animation = SKAction.animate(with: textures, timePerFrame: timePerFrame, resize: false, restore: false)
             sprite.run(.repeatForever(animation), withKey: "frames")
         }
     }

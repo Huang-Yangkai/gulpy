@@ -72,6 +72,38 @@ final class PetPreferencesTests: XCTestCase {
     }
 
     @MainActor
+    func testBodyColourAndOpacityPersist() {
+        let defaults = MemoryDefaults()
+        let preferences = PetPreferences(defaults: defaults)
+
+        XCTAssertNil(preferences.bodyColorHex, "the artwork's own colour until the user picks one")
+        XCTAssertEqual(preferences.opacity, 1)
+
+        preferences.bodyColorHex = "#FF8A00"
+        preferences.setOpacity(0.6)
+        let reloaded = PetPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.bodyColor?.hexString, "#FF8A00")
+        XCTAssertEqual(reloaded.opacity, 0.6)
+
+        preferences.bodyColorHex = nil
+        XCTAssertNil(PetPreferences(defaults: defaults).bodyColorHex, "choosing the default removes the stored colour")
+        preferences.setOpacity(5)
+        XCTAssertEqual(preferences.opacity, PetPreferences.opacityRange.upperBound)
+        preferences.setOpacity(0)
+        XCTAssertEqual(preferences.opacity, PetPreferences.opacityRange.lowerBound)
+    }
+
+    @MainActor
+    func testHexColoursRoundTrip() {
+        for hex in ["#FF8A00", "#7AE0BA", "#000000", "#FFFFFF", "#01FE7F"] {
+            XCTAssertEqual(NSColor(hex: hex)!.hexString, hex)
+        }
+        XCTAssertNil(NSColor(hex: "FF8A00"), "the # is required")
+        XCTAssertNil(NSColor(hex: "#FF8A0"), "so are all six digits")
+        XCTAssertNil(NSColor(hex: "#GGGGGG"))
+    }
+
+    @MainActor
     func testObserversHearOnlyRealChanges() {
         let preferences = PetPreferences(defaults: MemoryDefaults())
         var changes: [PetPreferences.Key] = []

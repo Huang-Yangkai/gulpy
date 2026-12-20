@@ -96,6 +96,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
         self.preferences.observe { [weak self] key in self?.preferenceChanged(key) }
         try scene.apply(character: character)
+        // The colour has to be applied explicitly: loading a pack always starts from the artwork itself.
+        scene.setBodyColor(self.preferences.bodyColor)
+        scene.setOpacity(self.preferences.opacity)
     }
 
     public func show() {
@@ -302,6 +305,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             }
         case .alwaysOnTop:
             applyAlwaysOnTop()
+        case .bodyColorHex:
+            scene.setBodyColor(preferences.bodyColor)
+        case .opacity:
+            scene.setOpacity(preferences.opacity)
         case .activity, .roamRadius, .clickSound, .needsRate, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break

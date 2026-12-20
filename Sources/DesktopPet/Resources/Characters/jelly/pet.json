@@ -2,6 +2,8 @@
   "id": "jelly",
   "displayName": "果冻",
   "spriteSheet": "spritesheet.png",
+  "detailsSheet": "details.png",
+  "tintBaseColor": "#7AE0BA",
   "pixelArt": false,
   "grid": {
     "columns": 6,

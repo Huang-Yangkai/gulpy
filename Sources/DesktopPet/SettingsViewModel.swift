@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Observation
+import SwiftUI
 
 @MainActor
 @Observable
@@ -31,6 +32,15 @@ final class SettingsViewModel {
             onMoodChanged?(selectedMood)
         }
     }
+    /// The body colour shown in the panel: the chosen one, or the pet's own until the user picks one.
+    var bodyColor: Color {
+        get { Color(preferences.bodyColor ?? activeCharacter?.manifest.tintBaseColor.flatMap(NSColor.init(hex:)) ?? .white) }
+        set { preferences.bodyColorHex = NSColor(newValue).hexString }
+    }
+    /// Whether the pet on screen can have its body recoloured (packs made from photos cannot, yet).
+    var canRecolorBody: Bool { activeCharacter?.manifest.tintBaseColor != nil }
+    private var activeCharacter: PetCharacter? { characters.first { $0.id == selectedCharacterID } }
+
     /// The personality shown in the panel. Until the user picks one it is the pet's default,
     /// because `nil` in the preferences means "keep the pet's own nature".
     var personality: Personality {

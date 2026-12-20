@@ -30,6 +30,8 @@ Local changes to the upstream code:
   waited for mouse-up plus the double-click interval, which felt like a lag of half a second.
 - Frame rate follows what the pet is doing: 60 fps only for walking, bouncing and dragging,
   30 fps otherwise, and nothing at all while hidden.
+- A pack can have a second sheet (`detailsSheet`) drawn on top of the first, which stays untouched
+  when the body is recoloured, and the body's opacity can be changed.
 - Hit testing reads a small alpha mask of the sheet instead of the full-size bitmap, and the
   full-size image is only kept for packs that use eye tracking.
 - The bundled character and the tests that describe it were replaced.

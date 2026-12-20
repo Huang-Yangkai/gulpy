@@ -44,6 +44,11 @@ public struct PetManifest: Codable, Equatable, Identifiable {
     public let hitPadding: Double?
     public let hitArea: PetRect?
     public let eyeTracking: EyeTrackingConfig?
+    /// A second sheet on the same grid, drawn on top of the first: the face, highlights and the like.
+    /// It is left alone when the body is recoloured.
+    public let detailsSheet: String?
+    /// The body's typical colour, as #RRGGBB. Packs that state it can be recoloured at runtime.
+    public let tintBaseColor: String?
 
     /// Cells to play for a state. A pack without art for a state falls back to its idle cells.
     public func frames(for state: PetVisualState) -> [Int] {
@@ -75,6 +80,9 @@ public struct PetCharacter: Identifiable, Equatable {
 
     public var id: String { manifest.id }
     public var spriteSheetURL: URL { directoryURL.appendingPathComponent(manifest.spriteSheet) }
+    public var detailsSheetURL: URL? {
+        manifest.detailsSheet.map { directoryURL.appendingPathComponent($0) }
+    }
 
     public static func == (lhs: PetCharacter, rhs: PetCharacter) -> Bool {
         lhs.manifest == rhs.manifest && lhs.directoryURL == rhs.directoryURL

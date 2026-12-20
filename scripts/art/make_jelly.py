@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draws everything visual for the default pet "果冻" (the jelly).
 
-  Sources/DesktopPet/Resources/Characters/jelly/spritesheet.png      12 poses in a 6x2 grid
+  Sources/DesktopPet/Resources/Characters/jelly/spritesheet.png      12 poses in a 6x2 grid: the body only
+  Sources/DesktopPet/Resources/Characters/jelly/details.png           the same grid: face, blush and highlights
   Sources/DesktopPet/Resources/Characters/jelly/pet.json             which grid cells belong to which state
   Sources/DesktopPet/Resources/StatusBar/StatusBarIcon[@2x|@3x].png  menu-bar template image
   Support/AppIcon.icns                                               the app icon
@@ -27,6 +28,11 @@ INK = "#123B2E"          # eyes and mouth
 BLUSH = "#FF7F98"
 BODY_TOP, BODY_BOTTOM, BODY_SHADE = "#B7F6DC", "#3ECB98", "#0B8A60"
 ICON_TILE_TOP, ICON_TILE_BOTTOM = "#4ADEA0", "#059669"
+
+# The artwork is drawn in two layers that share one grid. The body layer can be recoloured at
+# runtime without touching the face, blush and highlights, which live in the details layer.
+# "tintBaseColor" in the manifest is the body's typical colour, as #RRGGBB.
+TINT_BASE_COLOR = "#7AE0BA"
 
 # The dome, in the pet's own coordinates: 304 wide, its base on y = 440.
 BODY = ("M40 392 C40 296 108 236 192 236 C276 236 344 296 344 392 "
@@ -80,9 +86,9 @@ DEFS = (
     f'<clipPath id="j-clip"><path d="{BODY}"/></clipPath>'
 )
 
-BODY_SVG = (
-    pth(BODY, "url(#j-base)")
-    + f'<g clip-path="url(#j-clip)">{pth(BODY, "url(#j-shade)")}'
+BODY_SVG = pth(BODY, "url(#j-base)") + f'<g clip-path="url(#j-clip)">{pth(BODY, "url(#j-shade)")}</g>'
+GLOSS_SVG = (
+    f'<g clip-path="url(#j-clip)">'
     + '<ellipse cx="150" cy="298" rx="64" ry="38" fill="url(#gloss)" transform="rotate(-16 150 298)"/>'
     + ell(238, 274, 10, 7, "#FFFFFF", ' opacity="0.55"')
     + "</g>"
@@ -193,29 +199,40 @@ def face(expr, look=0.0):
 # One pose in a 384x512 cell
 # ----------------------------------------------------------------------------------------------
 
-def jelly(expr="idle", squash=(1.0, 1.0), lift=0.0, look=0.0):
+def jelly(expr="idle", squash=(1.0, 1.0), lift=0.0, look=0.0, layer="all"):
     """One pose. `squash` stretches the body around its base, `lift` raises it off the floor,
-    `look` slides the face sideways (negative = to the left)."""
+    `look` slides the face sideways (negative = to the left). `layer` picks the body, the
+    details, or both."""
     sx, sy = squash
     air = lift / 18.0
-    s = ell(192, 458, 152 * (1 - 0.22 * air), 15, "url(#floor)", f' opacity="{1 - 0.45 * air:.2f}"')
+    s = ""
+    inner = ""
+    if layer != "details":
+        s += ell(192, 458, 152 * (1 - 0.22 * air), 15, "url(#floor)", f' opacity="{1 - 0.45 * air:.2f}"')
+        inner += BODY_SVG
+    if layer != "body":
+        inner += GLOSS_SVG + face(expr, look)
     s += (f'<g transform="translate(192 {n(BASE_Y - lift)}) scale({sx:.3f} {sy:.3f}) translate(-192 -440)">'
-          + BODY_SVG + face(expr, look) + "</g>")
-    return PLACE % (s + floating_marks(expr))
+          + inner + "</g>")
+    if layer != "body":
+        s += floating_marks(expr)
+    return PLACE % s
 
 
 def mirror(svg):
     return f'<g transform="translate({CELL_W} 0) scale(-1 1)">{svg}</g>'
 
 
-def sheet_svg():
+def sheet_svg(layer="all"):
     hop_up = dict(squash=(0.90, 1.10), lift=18, look=-7)
     hop_down = dict(squash=(1.10, 0.90), look=-7)
     poses = [
-        jelly("idle"), jelly("blink"), jelly("talking"), jelly("happy"),
-        jelly("idle", **hop_up), jelly("idle", **hop_down),
-        mirror(jelly("idle", **hop_up)), mirror(jelly("idle", **hop_down)),
-        jelly("confused"), jelly("sleepy"), jelly("hungry"), jelly("bored", squash=(1.04, 0.96)),
+        jelly("idle", layer=layer), jelly("blink", layer=layer), jelly("talking", layer=layer),
+        jelly("happy", layer=layer),
+        jelly("idle", layer=layer, **hop_up), jelly("idle", layer=layer, **hop_down),
+        mirror(jelly("idle", layer=layer, **hop_up)), mirror(jelly("idle", layer=layer, **hop_down)),
+        jelly("confused", layer=layer), jelly("sleepy", layer=layer), jelly("hungry", layer=layer),
+        jelly("bored", layer=layer, squash=(1.04, 0.96)),
     ]
     cells = "".join(
         f'<g transform="translate({i % COLS * CELL_W} {i // COLS * CELL_H})">{pose}</g>'
@@ -285,12 +302,15 @@ def write(path, svg, **size):
 def build():
     need("rsvg-convert")
     pet_dir = os.path.join(ROOT, "Sources/DesktopPet/Resources/Characters/jelly")
-    write(os.path.join(pet_dir, "spritesheet.png"), sheet_svg(),
-          width=int(COLS * CELL_W * SHEET_RESOLUTION), height=int(ROWS * CELL_H * SHEET_RESOLUTION))
+    sheet_size = dict(width=int(COLS * CELL_W * SHEET_RESOLUTION), height=int(ROWS * CELL_H * SHEET_RESOLUTION))
+    write(os.path.join(pet_dir, "spritesheet.png"), sheet_svg(layer="body"), **sheet_size)
+    write(os.path.join(pet_dir, "details.png"), sheet_svg(layer="details"), **sheet_size)
     manifest = {
         "id": "jelly",
         "displayName": "果冻",
         "spriteSheet": "spritesheet.png",
+        "detailsSheet": "details.png",
+        "tintBaseColor": TINT_BASE_COLOR,
         "pixelArt": False,
         "grid": {"columns": COLS, "rows": ROWS},
         "stateFrames": STATE_FRAMES,

@@ -103,7 +103,9 @@ enum CharacterPackComposer {
             walkFrameDuration: 0.30,
             hitPadding: nil,
             hitArea: nil,
-            eyeTracking: nil
+            eyeTracking: nil,
+            detailsSheet: nil,
+            tintBaseColor: nil
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

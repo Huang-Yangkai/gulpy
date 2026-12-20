@@ -78,6 +78,13 @@ public final class CharacterStore: ObservableObject {
         guard FileManager.default.fileExists(atPath: spriteURL.path), NSImage(contentsOf: spriteURL) != nil else {
             throw PetPackageError.missingSprite
         }
+        if let details = manifest.detailsSheet {
+            // The details sheet sits next to the sprite sheet, so it has to be a plain file name too.
+            guard URL(fileURLWithPath: details).lastPathComponent == details,
+                  FileManager.default.fileExists(atPath: directory.appendingPathComponent(details).path) else {
+                throw PetPackageError.missingSprite
+            }
+        }
         return PetCharacter(manifest: manifest, directoryURL: directory, isBundled: bundled)
     }
 }

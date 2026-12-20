@@ -248,12 +248,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     @objc func openSettings(page: Int = 0) {
         if settingsWindowController == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 520, height: 540),
-                styleMask: [.titled, .closable, .miniaturizable],
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 740),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
             )
             window.title = "DesktopPet 设置"
+            // Tall enough for the longest page; it can be made larger, but not smaller than this.
+            window.contentMinSize = NSSize(width: 520, height: 640)
             window.center()
             window.contentView = NSHostingView(rootView: SettingsView(viewModel: settingsViewModel, initialPage: page))
             settingsWindowController = NSWindowController(window: window)

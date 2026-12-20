@@ -30,7 +30,7 @@ struct SettingsView: View {
                 .tabItem { Label("通用", systemImage: "gearshape") }
                 .tag(4)
         }
-        .frame(width: 520, height: 540)
+        .frame(minWidth: 520, minHeight: 640)
     }
 }
 
@@ -74,6 +74,33 @@ private struct AppearanceTab: View {
                     .foregroundStyle(.secondary)
                 if abs(preferences.scale - 1) > 0.001 {
                     Button("恢复默认大小") { preferences.scale = 1 }
+                }
+            }
+
+            Section("颜色") {
+                if viewModel.canRecolorBody {
+                    ColorPicker("身体颜色", selection: $viewModel.bodyColor, supportsOpacity: false)
+                    Text("只改身体，脸、腮红和高光保持原样。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if preferences.bodyColorHex != nil {
+                        Button("恢复默认颜色") { preferences.bodyColorHex = nil }
+                    }
+                } else {
+                    Text("这个形象的身体颜色还不能单独改。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("透明") {
+                LabeledContent("不透明度") {
+                    HStack {
+                        Slider(value: $preferences.opacity, in: PetPreferences.opacityRange)
+                        Text("\(Int((preferences.opacity * 100).rounded())) %")
+                            .monospacedDigit()
+                            .frame(width: 52, alignment: .trailing)
+                    }
                 }
             }
 

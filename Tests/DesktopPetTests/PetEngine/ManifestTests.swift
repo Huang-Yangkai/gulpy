@@ -18,6 +18,9 @@ final class ManifestTests: XCTestCase {
         XCTAssertEqual(jelly.manifest.frames(for: .walkLeft), [4, 5])
         XCTAssertEqual(jelly.manifest.frames(for: .walkRight), [6, 7])
         XCTAssertEqual(jelly.manifest.walkFrameDuration, 0.30)
+        // The body and the details are two sheets on the same grid, and the body can be recoloured.
+        XCTAssertNotNil(NSImage(contentsOf: try XCTUnwrap(jelly.detailsSheetURL)))
+        XCTAssertEqual(jelly.manifest.tintBaseColor, "#7AE0BA")
     }
 
     @MainActor
@@ -52,6 +55,8 @@ final class ManifestTests: XCTestCase {
         let character = try CharacterStore.loadCharacter(at: directory, bundled: false)
 
         XCTAssertEqual(character.id, "pack-test")
+        XCTAssertNil(character.manifest.detailsSheet)
+        XCTAssertNil(character.manifest.tintBaseColor, "a pack without a base colour cannot be recoloured")
         XCTAssertEqual(character.manifest.frames(for: .hungry), [0])
         XCTAssertEqual(character.manifest.frames(for: .bored), [0])
         XCTAssertEqual(character.manifest.frames(for: .walkLeft), [0])
