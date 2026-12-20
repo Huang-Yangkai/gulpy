@@ -48,16 +48,25 @@ final class PetStateTests: XCTestCase {
     }
 
     @MainActor
-    func testMoodCallbackPropagatesToPetWindowManager() {
-        let manager = PetWindowManager()
-        manager.showWindow()
+    func testEveryMoodMapsToARestingLook() {
+        XCTAssertEqual(PetVisualState.resting(for: .happy), .idle)
+        XCTAssertEqual(PetVisualState.resting(for: .sleepy), .sleepy)
+        XCTAssertEqual(PetVisualState.resting(for: .hungry), .hungry)
+        XCTAssertEqual(PetVisualState.resting(for: .bored), .bored)
+        XCTAssertEqual(PetVisualState.resting(for: .sick), .confused)
+    }
 
-        // Test that updateMood doesn't crash and scene receives it
-        manager.updateMood(.sleepy)
-        manager.updateMood(.hungry)
-        manager.updateMood(.happy)
+    @MainActor
+    func testMoodPickerFollowsTheHabitEngine() {
+        let viewModel = SettingsViewModel()
+        var receivedMood: PetState.Mood?
+        viewModel.onMoodChanged = { mood in
+            receivedMood = mood
+        }
 
-        // If we get here without crashing, the wiring works
-        XCTAssertTrue(true)
+        viewModel.update(with: PetState(mood: .bored))
+
+        XCTAssertEqual(viewModel.selectedMood, .bored)
+        XCTAssertEqual(receivedMood, .bored, "the pet should be told about the engine's mood")
     }
 }

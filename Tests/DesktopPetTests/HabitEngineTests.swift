@@ -116,4 +116,59 @@ final class HabitEngineTests: XCTestCase {
         let laterEngine = HabitEngine(profile: profile, initialState: laterInitial, store: store)
         XCTAssertFalse(laterEngine.isHabitDue(habit, at: now))
     }
+
+    @MainActor
+    func testNeedsBarelyMoveInTenMinutes() {
+        let store = try! ProfileStore(inMemory: true)
+        var initial = PetState()
+        initial.lastInteraction = Date().addingTimeInterval(-10 * 60)
+        // The most demanding personality: if it is fine, the others are too.
+        let engine = HabitEngine(
+            profile: PetProfile(name: "Mimi", personality: .playful),
+            initialState: initial,
+            store: store
+        )
+
+        engine.evaluate()
+
+        XCTAssertEqual(engine.currentState.mood, .happy)
+        XCTAssertLessThan(engine.currentState.hunger, 0.05)
+        XCTAssertGreaterThan(engine.currentState.energy, 0.95)
+    }
+
+    @MainActor
+    func testNeedsBuildUpOverADay() {
+        let store = try! ProfileStore(inMemory: true)
+        var initial = PetState()
+        initial.lastInteraction = Date().addingTimeInterval(-16 * 3600)
+        let engine = HabitEngine(
+            profile: PetProfile(name: "Mimi", personality: .independent),
+            initialState: initial,
+            store: store
+        )
+
+        engine.evaluate()
+
+        XCTAssertEqual(engine.currentState.mood, .hungry)
+        XCTAssertLessThan(engine.currentState.energy, 0.3)
+    }
+
+    @MainActor
+    func testCaringForThePetCheersItUp() {
+        let store = try! ProfileStore(inMemory: true)
+        var initial = PetState()
+        initial.hunger = 0.9
+        let engine = HabitEngine(
+            profile: PetProfile(name: "Mimi", personality: .independent),
+            initialState: initial,
+            store: store
+        )
+        // The mood is only recomputed when the engine evaluates.
+        engine.evaluate()
+        XCTAssertEqual(engine.currentState.mood, .hungry)
+
+        engine.feed()
+
+        XCTAssertNotEqual(engine.currentState.mood, .hungry)
+    }
 }

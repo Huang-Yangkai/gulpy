@@ -1,6 +1,23 @@
 import Foundation
 import Combine
 
+/// How fast the pet's needs change, in units per hour on the 0…1 scales.
+/// Personality multipliers apply on top of these; tune the feel of the game here.
+enum Pacing {
+    /// Full → the hungry line (0.7) in about 5.6 hours.
+    static let hungerPerHour: Double = 0.125
+    /// Rested → the sleepy line (0.3) in about 12 hours.
+    static let energyPerHour: Double = 0.06
+    /// Content (0.5) → the bored line (0.3) in about 4 hours.
+    static let happinessPerHour: Double = 0.05
+    /// Neglected → the sick line (0.3) in about a day; about a day to recover as well.
+    static let healthLossPerHour: Double = 0.03
+    static let healthGainPerHour: Double = 0.03
+
+    static func perSecond(_ perHour: Double) -> Double { perHour / 3600 }
+}
+
+@MainActor
 protocol HabitEngineDelegate: AnyObject {
     func habitEngine(_ engine: HabitEngine, didUpdate state: PetState)
     func habitEngine(_ engine: HabitEngine, shouldNotifyFor habit: Habit, state: PetState)
@@ -31,9 +48,12 @@ final class HabitEngine {
     func start() {
         stop()
         evaluate()
-        timer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 60.0, repeats: true) { [weak self] _ in
             self?.evaluate()
         }
+        // `.common` keeps the clock ticking while a menu or panel is in use.
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func stop() {
@@ -46,15 +66,18 @@ final class HabitEngine {
         let elapsed = now.timeIntervalSince(state.lastInteraction)
 
         let personality = profile.personality
-        state.hunger = min(1.0, state.hunger + elapsed * 0.05 * personality.hungerDecayMultiplier)
-        state.energy = max(0.0, state.energy - elapsed * 0.02 * personality.energyDecayMultiplier)
-        state.happiness = max(0.0, state.happiness - elapsed * 0.01 * personality.happinessDecayMultiplier)
+        state.hunger = min(1.0, state.hunger
+            + elapsed * Pacing.perSecond(Pacing.hungerPerHour) * personality.hungerDecayMultiplier)
+        state.energy = max(0.0, state.energy
+            - elapsed * Pacing.perSecond(Pacing.energyPerHour) * personality.energyDecayMultiplier)
+        state.happiness = max(0.0, state.happiness
+            - elapsed * Pacing.perSecond(Pacing.happinessPerHour) * personality.happinessDecayMultiplier)
 
         // Health slowly degrades if hungry/sleepy for too long
         if state.hunger > 0.8 || state.energy < 0.2 {
-            state.health = max(0.0, state.health - elapsed * 0.005)
+            state.health = max(0.0, state.health - elapsed * Pacing.perSecond(Pacing.healthLossPerHour))
         } else {
-            state.health = min(1.0, state.health + elapsed * 0.002)
+            state.health = min(1.0, state.health + elapsed * Pacing.perSecond(Pacing.healthGainPerHour))
         }
 
         updateMoodAndActivity()

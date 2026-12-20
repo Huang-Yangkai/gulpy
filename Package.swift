@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "DesktopPet"
+            name: "DesktopPet",
+            resources: [.copy("Resources")]
         ),
         .testTarget(
             name: "DesktopPetTests",

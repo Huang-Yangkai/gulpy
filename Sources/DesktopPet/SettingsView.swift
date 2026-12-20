@@ -2,9 +2,20 @@ import SwiftUI
 import AppKit
 
 struct SettingsView: View {
-    @State private var viewModel = SettingsViewModel()
+    /// Owned by `AppDelegate`, which also forwards the habit engine's state into it.
+    @Bindable var viewModel: SettingsViewModel
     var onMoodChanged: ((PetState.Mood) -> Void)?
-    var onPetGenerated: ((PetProfile) -> Void)?
+    var onPetGenerated: ((PetCharacter) -> Void)?
+
+    init(
+        viewModel: SettingsViewModel,
+        onMoodChanged: ((PetState.Mood) -> Void)? = nil,
+        onPetGenerated: ((PetCharacter) -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.onMoodChanged = onMoodChanged
+        self.onPetGenerated = onPetGenerated
+    }
 
     var body: some View {
         Form {
@@ -52,13 +63,17 @@ struct SettingsView: View {
                 }
             }
 
-            Section("当前状态") {
+            Section("当前心情") {
                 Picker("心情", selection: $viewModel.selectedMood) {
                     ForEach(PetState.Mood.allCases) { mood in
                         Text(mood.displayName).tag(mood)
                     }
                 }
                 .pickerStyle(.segmented)
+
+                Text("显示的是宠物的实时心情。手动选择只是预览，下一次状态更新时会恢复。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Section("窗口") {

@@ -21,23 +21,33 @@ final class SettingsViewModel {
     var previewImage: NSImage?
 
     var onMoodChanged: ((PetState.Mood) -> Void)?
-    var onPetGenerated: ((PetProfile) -> Void)?
+    var onPetGenerated: ((PetCharacter) -> Void)?
 
     private let segmenter: LocalSegmenting
     private let cartoonizer: Cartoonizing
     private let assetBuilder: AssetBuilder
     private let profileStore: ProfileStore
+    private let characterStore: CharacterStore
 
     init(
         segmenter: LocalSegmenting = LocalSegmenter(),
         cartoonizer: Cartoonizing = Cartoonizer(),
         assetBuilder: AssetBuilder = AssetBuilder(),
-        profileStore: ProfileStore? = nil
+        profileStore: ProfileStore? = nil,
+        characterStore: CharacterStore? = nil
     ) {
         self.segmenter = segmenter
         self.cartoonizer = cartoonizer
         self.assetBuilder = assetBuilder
         self.profileStore = profileStore ?? .shared
+        self.characterStore = characterStore ?? CharacterStore()
+    }
+
+    /// Mirrors the habit engine so the mood picker shows the pet's real mood.
+    func update(with state: PetState) {
+        if selectedMood != state.mood {
+            selectedMood = state.mood
+        }
     }
 
     func resetState() {
@@ -72,13 +82,23 @@ final class SettingsViewModel {
             let cartoonURL = try await cartoonizer.cartoonize(segmented.cutoutURL, mode: cartoonizerMode)
             _ = try assetBuilder.buildAtlas(from: cartoonURL, outputDirectory: workDir)
 
+            // The pet engine only understands character packs, so the generated frames become one.
+            let packDirectory = workDir.appendingPathComponent("Character", isDirectory: true)
+            try CharacterPackComposer.writePack(
+                id: "custom-" + profile.id.uuidString,
+                name: profile.name,
+                framesIn: workDir,
+                to: packDirectory
+            )
+
             profile.spriteAtlasDirectory = workDir.path
             profile.avatarAssetPath = cartoonURL.path
             try profileStore.save(profile)
+            let character = try characterStore.importPackage(from: packDirectory)
 
             hasCustomPet = true
             statusMessage = "生成成功！"
-            onPetGenerated?(profile)
+            onPetGenerated?(character)
         } catch {
             statusMessage = "生成失败：\(error.localizedDescription)"
         }
