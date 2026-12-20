@@ -1,21 +1,219 @@
 import SwiftUI
 import AppKit
 
+/// The settings window: one page per topic.
 struct SettingsView: View {
     /// Owned by `AppDelegate`, which also forwards the habit engine's state into it.
     @Bindable var viewModel: SettingsViewModel
-    var onMoodChanged: ((PetState.Mood) -> Void)?
-    var onPetGenerated: ((PetCharacter) -> Void)?
+    @State private var page: Int
 
-    init(
-        viewModel: SettingsViewModel,
-        onMoodChanged: ((PetState.Mood) -> Void)? = nil,
-        onPetGenerated: ((PetCharacter) -> Void)? = nil
-    ) {
+    init(viewModel: SettingsViewModel, initialPage: Int = 0) {
         self.viewModel = viewModel
-        self.onMoodChanged = onMoodChanged
-        self.onPetGenerated = onPetGenerated
+        _page = State(initialValue: initialPage)
     }
+
+    var body: some View {
+        TabView(selection: $page) {
+            AppearanceTab(viewModel: viewModel)
+                .tabItem { Label("外观", systemImage: "paintpalette") }
+                .tag(0)
+            BehaviourTab(viewModel: viewModel)
+                .tabItem { Label("行为", systemImage: "figure.walk") }
+                .tag(1)
+            CareTab(viewModel: viewModel)
+                .tabItem { Label("养成", systemImage: "heart") }
+                .tag(2)
+            GeneratorTab(viewModel: viewModel)
+                .tabItem { Label("形象生成", systemImage: "wand.and.stars") }
+                .tag(3)
+            GeneralTab(viewModel: viewModel)
+                .tabItem { Label("通用", systemImage: "gearshape") }
+                .tag(4)
+        }
+        .frame(width: 520, height: 540)
+    }
+}
+
+// MARK: - 外观
+
+private struct AppearanceTab: View {
+    @Bindable var viewModel: SettingsViewModel
+
+    var body: some View {
+        @Bindable var preferences = viewModel.preferences
+        Form {
+            Section("形象") {
+                Picker("显示", selection: $viewModel.selectedCharacterID) {
+                    ForEach(viewModel.characters) { character in
+                        Text(character.manifest.displayName).tag(character.id)
+                    }
+                }
+                .onChange(of: viewModel.selectedCharacterID) { _, id in
+                    viewModel.selectCharacter(id)
+                }
+            }
+
+            Section("大小") {
+                Picker("快捷选择", selection: $preferences.scale) {
+                    ForEach(PetWindowController.scales, id: \.self) { scale in
+                        Text(Self.name(for: scale)).tag(Double(scale))
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                HStack {
+                    Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
+                    Slider(value: $preferences.scale, in: PetPreferences.scaleRange)
+                    Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
+                    Text("\(Int((preferences.scale * 100).rounded())) %")
+                        .monospacedDigit()
+                        .frame(width: 52, alignment: .trailing)
+                }
+                Text("也可以直接在宠物上双指捏合，或按住 ⌥ 滚动滚轮。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if abs(preferences.scale - 1) > 0.001 {
+                    Button("恢复默认大小") { preferences.scale = 1 }
+                }
+            }
+
+            Section("窗口") {
+                Toggle("始终置顶", isOn: $preferences.alwaysOnTop)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { viewModel.reloadCharacters() }
+    }
+
+    private static func name(for scale: CGFloat) -> String {
+        switch scale {
+        case 0.75: return "小"
+        case 1: return "中"
+        case 1.25: return "大"
+        case 1.5: return "特大"
+        default: return "\(Int((scale * 100).rounded()))%"
+        }
+    }
+}
+
+// MARK: - 行为
+
+private struct BehaviourTab: View {
+    @Bindable var viewModel: SettingsViewModel
+
+    var body: some View {
+        @Bindable var preferences = viewModel.preferences
+        Form {
+            Section("走动") {
+                Toggle("在附近走动", isOn: $preferences.roamingEnabled)
+
+                LabeledContent("活跃程度") {
+                    HStack {
+                        Text("安静").foregroundStyle(.secondary)
+                        Slider(value: $preferences.activity, in: PetPreferences.activityRange)
+                        Text("爱动").foregroundStyle(.secondary)
+                    }
+                }
+
+                LabeledContent("活动范围") {
+                    HStack {
+                        Slider(value: $preferences.roamRadius, in: PetPreferences.roamRadiusRange)
+                        Text("\(Int(preferences.roamRadius)) 点")
+                            .monospacedDigit()
+                            .frame(width: 64, alignment: .trailing)
+                    }
+                }
+            }
+
+            Section("声音") {
+                Toggle("点它的时候有音效", isOn: $preferences.clickSound)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - 养成
+
+private struct CareTab: View {
+    @Bindable var viewModel: SettingsViewModel
+
+    var body: some View {
+        @Bindable var preferences = viewModel.preferences
+        Form {
+            Section("性格") {
+                Picker("性格", selection: $viewModel.personality) {
+                    ForEach(Personality.allCases) { personality in
+                        Text(personality.displayName).tag(personality)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(viewModel.personality.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("需求") {
+                LabeledContent("变化速度") {
+                    HStack {
+                        Text("慢").foregroundStyle(.secondary)
+                        Slider(value: $preferences.needsRate, in: PetPreferences.needsRateRange)
+                        Text("快").foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section("现在的状态") {
+                NeedRow(title: "饱腹", value: 1 - viewModel.needs.hunger)
+                NeedRow(title: "精力", value: viewModel.needs.energy)
+                NeedRow(title: "心情", value: viewModel.needs.happiness)
+                NeedRow(title: "健康", value: viewModel.needs.health)
+                LabeledContent("情绪") {
+                    Text(viewModel.needs.mood.displayName)
+                }
+
+                HStack {
+                    ForEach(CareAction.allCases) { action in
+                        Button { viewModel.care(action) } label: {
+                            Label(action.title, systemImage: action.symbol)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct NeedRow: View {
+    let title: String
+    let value: Double
+
+    var body: some View {
+        LabeledContent(title) {
+            ProgressView(value: min(max(value, 0), 1))
+                .tint(value < 0.3 ? .orange : .green)
+                .frame(width: 200)
+        }
+    }
+}
+
+private extension Personality {
+    var summary: String {
+        switch self {
+        case .playful: return "活泼：饿得快、精力恢复快，要多陪它玩。"
+        case .lazy: return "慵懒：饿得慢、精力掉得慢，容易犯困。"
+        case .clingy: return "黏人：心情掉得快，最需要陪，一陪就开心。"
+        case .independent: return "独立：心情掉得慢，自己待着也没事。"
+        }
+    }
+}
+
+// MARK: - 形象生成
+
+private struct GeneratorTab: View {
+    @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
         Form {
@@ -59,34 +257,27 @@ struct SettingsView: View {
                 if !viewModel.statusMessage.isEmpty {
                     Text(viewModel.statusMessage)
                         .font(.caption)
-                        .foregroundColor(viewModel.statusMessage.hasPrefix("生成失败") ? .red : .secondary)
+                        .foregroundStyle(viewModel.statusMessage.hasPrefix("生成失败") ? Color.red : Color.secondary)
                 }
-            }
-
-            Section("当前心情") {
-                Picker("心情", selection: $viewModel.selectedMood) {
-                    ForEach(PetState.Mood.allCases) { mood in
-                        Text(mood.displayName).tag(mood)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Text("显示的是宠物的实时心情。手动选择只是预览，下一次状态更新时会恢复。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Section("窗口") {
-                Toggle("始终置顶", isOn: $viewModel.isAlwaysOnTop)
             }
         }
         .formStyle(.grouped)
-        .padding()
-        .frame(minWidth: 360, minHeight: 320)
-        .onAppear {
-            viewModel.onMoodChanged = onMoodChanged
-            viewModel.onPetGenerated = onPetGenerated
-        }
         .disabled(viewModel.isProcessing)
+    }
+}
+
+// MARK: - 通用
+
+private struct GeneralTab: View {
+    @Bindable var viewModel: SettingsViewModel
+
+    var body: some View {
+        @Bindable var preferences = viewModel.preferences
+        Form {
+            Section("启动") {
+                Toggle("登录 Mac 时自动启动", isOn: $preferences.launchAtLogin)
+            }
+        }
+        .formStyle(.grouped)
     }
 }

@@ -31,6 +31,9 @@ if [[ ! -d "$RESOURCE_BUNDLE" ]]; then
 fi
 cp -R "$RESOURCE_BUNDLE" "$CONTENTS_DIR/Resources/"
 
+# The app icon, named by CFBundleIconFile in Info.plist.
+cp "$PROJECT_DIR/Support/AppIcon.icns" "$CONTENTS_DIR/Resources/AppIcon.icns"
+
 cp "$PROJECT_DIR/Support/Info.plist" "$CONTENTS_DIR/Info.plist"
 # Ad-hoc signature: enough to run locally. Distributing needs a real Developer ID signature.
 codesign --force --deep --sign - "$APP_DIR"

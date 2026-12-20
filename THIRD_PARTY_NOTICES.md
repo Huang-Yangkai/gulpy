@@ -6,7 +6,7 @@ These parts of the project are derived from
 [OceanPet](https://github.com/cpp285/OceanPet) at commit
 `f6424669d1b887bb513e9e26ed9996fb855d764c`:
 
-- `Sources/DesktopPet/PetEngine/` and `Sources/DesktopPet/Resources/Characters/`
+- `Sources/DesktopPet/PetEngine/`
 - `Tests/DesktopPetTests/PetEngine/`
 - `scripts/build-app.sh` (app layout) and `Support/Info.plist`
 
@@ -19,7 +19,20 @@ Local changes to the upstream code:
   chat-related manifest fields were removed from `PetCharacter.swift`.
 - Visual states `hungry` and `bored` were added, together with a resting state, short reactions
   and hide/show on `PetWindowController`.
-- Only one bundled character is shipped, and the tests were adjusted for that.
+- `PetScene.isOpaque` now reads the sprite sheet the right way up. Upstream sampled from the
+  other row of the sheet, vertically flipped, so clicks were matched against the wrong cells.
+- Idle breathing and the step hop were made more visible for smooth (non-pixel) artwork.
+- A size control was added: `PetWindowController.setScale` resizes the window and the scene
+  together, where upstream hard-coded one size.
+- Settings that upstream hard-coded (roaming range, how often the pet acts, the click sound,
+  the window level) now come from `PetPreferences`.
+- Click feedback (the bounce and the sound) is given the moment the pointer goes down. Upstream
+  waited for mouse-up plus the double-click interval, which felt like a lag of half a second.
+- Frame rate follows what the pet is doing: 60 fps only for walking, bouncing and dragging,
+  30 fps otherwise, and nothing at all while hidden.
+- Hit testing reads a small alpha mask of the sheet instead of the full-size bitmap, and the
+  full-size image is only kept for packs that use eye tracking.
+- The bundled character and the tests that describe it were replaced.
 
 ### Source code license
 
@@ -47,9 +60,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Bundled character artwork
+### Artwork
 
-The artwork in `Sources/DesktopPet/Resources/Characters/` is **not** covered by the MIT
-license. Upstream provides it only for personal, non-commercial experimentation, and the
-characters belong to their respective rights holders. It is a stand-in for development:
-replace it with original or properly licensed artwork before distributing this app.
+No artwork from OceanPet is included. The default character "果冻" (the jelly), the app icon and
+the menu bar icon are original and are drawn by `scripts/art/make_jelly.py`.

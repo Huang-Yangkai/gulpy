@@ -30,20 +30,26 @@ final class HabitEngine {
     private var state: PetState
     private let profile: PetProfile
     private let store: ProfileStore
+    private let preferences: PetPreferences
     private var cancellables = Set<AnyCancellable>()
     private var timer: Timer?
 
     init(
         profile: PetProfile,
         initialState: PetState = PetState(),
-        store: ProfileStore = .shared
+        store: ProfileStore? = nil,
+        preferences: PetPreferences? = nil
     ) {
         self.profile = profile
         self.state = initialState
-        self.store = store
+        self.store = store ?? .shared
+        self.preferences = preferences ?? .shared
     }
 
     var currentState: PetState { state }
+
+    /// Whatever the user picked in settings; otherwise the pet's own nature.
+    private var personality: Personality { preferences.personality ?? profile.personality }
 
     func start() {
         stop()
@@ -65,19 +71,23 @@ final class HabitEngine {
         let now = Date()
         let elapsed = now.timeIntervalSince(state.lastInteraction)
 
-        let personality = profile.personality
+        let personality = self.personality
+        // "How fast needs grow" in the settings scales everything together.
+        let needsRate = preferences.needsRate
         state.hunger = min(1.0, state.hunger
-            + elapsed * Pacing.perSecond(Pacing.hungerPerHour) * personality.hungerDecayMultiplier)
+            + elapsed * needsRate * Pacing.perSecond(Pacing.hungerPerHour) * personality.hungerDecayMultiplier)
         state.energy = max(0.0, state.energy
-            - elapsed * Pacing.perSecond(Pacing.energyPerHour) * personality.energyDecayMultiplier)
+            - elapsed * needsRate * Pacing.perSecond(Pacing.energyPerHour) * personality.energyDecayMultiplier)
         state.happiness = max(0.0, state.happiness
-            - elapsed * Pacing.perSecond(Pacing.happinessPerHour) * personality.happinessDecayMultiplier)
+            - elapsed * needsRate * Pacing.perSecond(Pacing.happinessPerHour) * personality.happinessDecayMultiplier)
 
         // Health slowly degrades if hungry/sleepy for too long
         if state.hunger > 0.8 || state.energy < 0.2 {
-            state.health = max(0.0, state.health - elapsed * Pacing.perSecond(Pacing.healthLossPerHour))
+            state.health = max(0.0, state.health
+                - elapsed * needsRate * Pacing.perSecond(Pacing.healthLossPerHour))
         } else {
-            state.health = min(1.0, state.health + elapsed * Pacing.perSecond(Pacing.healthGainPerHour))
+            state.health = min(1.0, state.health
+                + elapsed * needsRate * Pacing.perSecond(Pacing.healthGainPerHour))
         }
 
         updateMoodAndActivity()
@@ -88,21 +98,21 @@ final class HabitEngine {
     }
 
     func feed() {
-        state.hunger = max(0.0, state.hunger - profile.personality.feedHungerReduction)
+        state.hunger = max(0.0, state.hunger - personality.feedHungerReduction)
         state.lastFeed = Date()
         state.lastInteraction = Date()
         evaluate()
     }
 
     func putToSleep() {
-        state.energy = min(1.0, state.energy + profile.personality.sleepEnergyGain)
+        state.energy = min(1.0, state.energy + personality.sleepEnergyGain)
         state.lastSleep = Date()
         state.lastInteraction = Date()
         evaluate()
     }
 
     func play() {
-        state.happiness = min(1.0, state.happiness + profile.personality.playHappinessGain)
+        state.happiness = min(1.0, state.happiness + personality.playHappinessGain)
         state.energy = max(0.0, state.energy - 0.1)
         state.hunger = min(1.0, state.hunger + 0.05)
         state.lastPlay = Date()

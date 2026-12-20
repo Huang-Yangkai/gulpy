@@ -1,12 +1,12 @@
 import Foundation
 
-enum Personality: String, Codable, CaseIterable, Identifiable {
+public enum Personality: String, Codable, CaseIterable, Identifiable {
     case playful    // 活泼：饿得快、精力恢复快、需要多玩耍
     case lazy       // 慵懒：饿得慢、精力掉得慢、容易困
     case clingy     // 黏人： happiness 掉得快，互动收益高
     case independent // 独立： happiness 掉得慢，互动收益一般
 
-    var id: String { rawValue }
+    public     var id: String { rawValue }
 
     var displayName: String {
         switch self {

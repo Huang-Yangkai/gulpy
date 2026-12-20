@@ -3,11 +3,19 @@ import SpriteKit
 
 @MainActor
 public final class PetSpriteView: SKView {
+    /// A click that turned out to be a single one. Delivered after the system's double-click
+    /// interval, so that a second click can still be told apart. Give feedback in `onPress` instead.
     public var onPrimaryClick: (() -> Void)?
+    /// The moment the pointer goes down on the pet: where click feedback belongs, so it never waits.
+    public var onPress: (() -> Void)?
     public var onDoubleClick: (() -> Void)?
     public var menuProvider: (() -> NSMenu?)?
     public var onDragBegan: (() -> Void)?
     public var onDragEnded: (() -> Void)?
+    /// Asks for the pet's size to be multiplied by the given factor (pinching, or ⌥-scrolling).
+    public var onScale: ((CGFloat) -> Void)?
+    /// Reports that the pointer went down on the pet or came up again.
+    public var onPointerDownChanged: ((Bool) -> Void)?
 
     private var downPoint: NSPoint?
     private var startingWindowOrigin: NSPoint?
@@ -23,12 +31,30 @@ public final class PetSpriteView: SKView {
     public override var acceptsFirstResponder: Bool { true }
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    private func setPointerDown(_ down: Bool) {
+        guard down != isPointerDown else { return }
+        isPointerDown = down
+        onPointerDownChanged?(down)
+    }
+
+    // Pinching over the pet resizes it. Scrolling does too, but only with ⌥ held, so that
+    // scrolling a page behind the pet never changes it by accident.
+    public override func magnify(with event: NSEvent) {
+        onScale?(1 + event.magnification)
+    }
+
+    public override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.contains(.option), abs(event.deltaY) > 0.01 else { return }
+        onScale?(1 + event.deltaY * 0.08)
+    }
+
     public override func mouseDown(with event: NSEvent) {
-        isPointerDown = true
+        setPointerDown(true)
         protectPointerEventsForDoubleClick()
         downPoint = NSEvent.mouseLocation
         startingWindowOrigin = window?.frame.origin
         dragged = false
+        onPress?()
     }
 
     public override func mouseDragged(with event: NSEvent) {
@@ -46,7 +72,7 @@ public final class PetSpriteView: SKView {
 
     public override func mouseUp(with event: NSEvent) {
         defer {
-            isPointerDown = false
+            setPointerDown(false)
             protectPointerEventsForDoubleClick()
             downPoint = nil
             startingWindowOrigin = nil

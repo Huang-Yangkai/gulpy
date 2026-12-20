@@ -1,0 +1,58 @@
+{
+  "id": "jelly",
+  "displayName": "果冻",
+  "spriteSheet": "spritesheet.png",
+  "pixelArt": false,
+  "grid": {
+    "columns": 6,
+    "rows": 2
+  },
+  "stateFrames": {
+    "idle": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "talking": [
+      2,
+      0,
+      2,
+      0
+    ],
+    "happy": [
+      3
+    ],
+    "walkLeft": [
+      4,
+      5
+    ],
+    "walkRight": [
+      6,
+      7
+    ],
+    "confused": [
+      8
+    ],
+    "sleepy": [
+      9
+    ],
+    "hungry": [
+      10
+    ],
+    "bored": [
+      11
+    ]
+  },
+  "frameDuration": 0.24,
+  "walkFrameDuration": 0.3
+}

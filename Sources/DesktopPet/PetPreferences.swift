@@ -1,0 +1,122 @@
+import Foundation
+
+/// Everything the user can configure, in one place.
+///
+/// This is the single source of truth: the settings panel writes to it, while the pet window and
+/// the habit engine read from it and react through `observe`. Values persist in `UserDefaults`.
+@MainActor
+@Observable
+public final class PetPreferences {
+    static let shared = PetPreferences()
+
+    public enum Key: String, CaseIterable {
+        case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin
+    }
+
+    public static let scaleRange: ClosedRange<Double> = 0.5...2
+    public static let activityRange: ClosedRange<Double> = 0.25...2
+    public static let roamRadiusRange: ClosedRange<Double> = 40...400
+    public static let needsRateRange: ClosedRange<Double> = 0.25...3
+
+    /// How much bigger than normal the pet is drawn. Set it through `setScale`, which keeps it in range.
+    /// (A `didSet` on an observable property must not assign to that property: it would call itself.)
+    public var scale: Double {
+        didSet { if scale != oldValue { changed(.scale) } }
+    }
+    /// Whether the pet stays above other windows.
+    public var alwaysOnTop: Bool {
+        didSet { if alwaysOnTop != oldValue { changed(.alwaysOnTop) } }
+    }
+    /// Whether the pet strolls around on its own.
+    public var roamingEnabled: Bool {
+        didSet { if roamingEnabled != oldValue { changed(.roamingEnabled) } }
+    }
+    /// How often the pet starts something on its own. 1 is normal.
+    public var activity: Double {
+        didSet { if activity != oldValue { changed(.activity) } }
+    }
+    /// How far from its spot the pet strolls, in points.
+    public var roamRadius: Double {
+        didSet { if roamRadius != oldValue { changed(.roamRadius) } }
+    }
+    public var clickSound: Bool {
+        didSet { if clickSound != oldValue { changed(.clickSound) } }
+    }
+    /// How fast the pet's needs grow. 1 is normal.
+    public var needsRate: Double {
+        didSet { if needsRate != oldValue { changed(.needsRate) } }
+    }
+    /// Chosen in settings. `nil` means the pet keeps its own nature.
+    public var personality: Personality? {
+        didSet { if personality != oldValue { changed(.personality) } }
+    }
+    public var launchAtLogin: Bool {
+        didSet { if launchAtLogin != oldValue { changed(.launchAtLogin) } }
+    }
+
+    private let defaults: UserDefaults
+    private var observers: [UUID: (Key) -> Void] = [:]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        func number(_ key: Key, legacy: String? = nil) -> Double? {
+            defaults.object(forKey: Self.defaultsKey(key)) as? Double
+                ?? legacy.flatMap { defaults.object(forKey: $0) as? Double }
+        }
+        func flag(_ key: Key, legacy: String? = nil) -> Bool? {
+            defaults.object(forKey: Self.defaultsKey(key)) as? Bool
+                ?? legacy.flatMap { defaults.object(forKey: $0) as? Bool }
+        }
+        // The two legacy keys are what earlier versions of this app used.
+        scale = Self.clamp(number(.scale, legacy: "desktoppet.scale") ?? 1, to: Self.scaleRange)
+        alwaysOnTop = flag(.alwaysOnTop) ?? true
+        roamingEnabled = flag(.roamingEnabled, legacy: "desktoppet.roaming-enabled") ?? true
+        activity = Self.clamp(number(.activity) ?? 1, to: Self.activityRange)
+        roamRadius = Self.clamp(number(.roamRadius) ?? 160, to: Self.roamRadiusRange)
+        clickSound = flag(.clickSound) ?? true
+        needsRate = Self.clamp(number(.needsRate) ?? 1, to: Self.needsRateRange)
+        personality = (defaults.object(forKey: Self.defaultsKey(.personality)) as? String).flatMap(Personality.init(rawValue:))
+        launchAtLogin = flag(.launchAtLogin) ?? false
+    }
+
+    /// Sets the size, keeping it inside `scaleRange`.
+    public func setScale(_ value: Double) {
+        scale = Self.clamp(value, to: Self.scaleRange)
+    }
+
+    /// Calls `handler` whenever any value changes. The returned token can be used to stop.
+    @discardableResult
+    public func observe(_ handler: @escaping (Key) -> Void) -> UUID {
+        let token = UUID()
+        observers[token] = handler
+        return token
+    }
+
+    public func removeObserver(_ token: UUID) {
+        observers[token] = nil
+    }
+
+    private static func defaultsKey(_ key: Key) -> String { "desktoppet.pref." + key.rawValue }
+
+    private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    private func changed(_ key: Key) {
+        let name = Self.defaultsKey(key)
+        switch key {
+        case .scale: defaults.set(scale, forKey: name)
+        case .alwaysOnTop: defaults.set(alwaysOnTop, forKey: name)
+        case .roamingEnabled: defaults.set(roamingEnabled, forKey: name)
+        case .activity: defaults.set(activity, forKey: name)
+        case .roamRadius: defaults.set(roamRadius, forKey: name)
+        case .clickSound: defaults.set(clickSound, forKey: name)
+        case .needsRate: defaults.set(needsRate, forKey: name)
+        case .personality:
+            if let personality { defaults.set(personality.rawValue, forKey: name) } else { defaults.removeObject(forKey: name) }
+        case .launchAtLogin: defaults.set(launchAtLogin, forKey: name)
+        }
+        for handler in observers.values { handler(key) }
+    }
+}

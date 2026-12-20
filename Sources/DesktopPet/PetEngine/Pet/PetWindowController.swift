@@ -2,6 +2,9 @@ import AppKit
 import QuartzCore
 import SpriteKit
 
+// Derived from OceanPet (MIT); see THIRD_PARTY_NOTICES.md.
+// Local changes: sizes and roaming read from `PetPreferences`, frame rate follows what the pet is
+// doing, and it can be resized by gesture and hidden.
 @MainActor
 public final class PetWindowController: NSObject, NSWindowDelegate {
     public var onPrimaryClick: (() -> Void)?
@@ -9,8 +12,16 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     public var menuProvider: (() -> NSMenu?)?
     public var onMove: ((NSRect) -> Void)?
 
+    /// The sizes offered in the menu, as multiples of the normal size.
+    public static let scales: [CGFloat] = [0.75, 1, 1.25, 1.5]
+    /// Full frame rate, for walking, bouncing and dragging.
+    public static let activeFrameRate: Int = 60
+    /// Enough for breathing, blinking and slow swaying, at about half the cost.
+    public static let restingFrameRate: Int = 30
+
     public let window: PetWindow
     public let scene: PetScene
+    public let preferences: PetPreferences
     private let spriteView: PetSpriteView
     private var homeOrigin: CGPoint
     private var roamTimer: Timer?
@@ -19,40 +30,52 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private var isPerformingActivity = false
     private var activitiesRemaining = 0
     private var roamingPaused = false
+    private var isHidden = false
     private var displayLink: CADisplayLink?
     private var roamTarget: CGPoint?
     private var roamPosition: CGPoint?
     private var roamVelocity = CGVector.zero
     private var lastRoamUpdateTime: TimeInterval?
+    private var frameRateResetTask: DispatchWorkItem?
+    /// The frame rate SpriteKit and the display link are running at right now.
+    public private(set) var framesPerSecond = PetWindowController.activeFrameRate
 
-    public private(set) var isRoamingEnabled: Bool {
-        didSet { UserDefaults.standard.set(isRoamingEnabled, forKey: "desktoppet.roaming-enabled") }
+    public var isRoamingEnabled: Bool { preferences.roamingEnabled }
+
+    /// How much bigger than normal the pet is drawn. Starts at the size the user last chose.
+    public private(set) var scale: CGFloat
+
+    private static func contentSize(for scale: CGFloat) -> CGSize {
+        CGSize(width: PetWindow.contentSize.width * scale, height: PetWindow.contentSize.height * scale)
     }
 
-    public init(character: PetCharacter) throws {
-        let size = PetWindow.contentSize
+    public init(character: PetCharacter, preferences: PetPreferences? = nil) throws {
+        self.preferences = preferences ?? .shared
+        scale = CGFloat(self.preferences.scale)
+        let size = Self.contentSize(for: scale)
         scene = PetScene(size: size)
         spriteView = PetSpriteView(frame: NSRect(origin: .zero, size: size))
         spriteView.allowsTransparency = true
         spriteView.ignoresSiblingOrder = true
-        spriteView.preferredFramesPerSecond = 60
+        spriteView.preferredFramesPerSecond = Self.activeFrameRate
         spriteView.presentScene(scene)
 
         let origin = Self.restoredOrigin(size: size)
         homeOrigin = origin
-        if UserDefaults.standard.object(forKey: "desktoppet.roaming-enabled") == nil {
-            isRoamingEnabled = true
-        } else {
-            isRoamingEnabled = UserDefaults.standard.bool(forKey: "desktoppet.roaming-enabled")
-        }
-        window = PetWindow(contentView: spriteView, origin: origin)
+        window = PetWindow(contentView: spriteView, origin: origin, size: size)
         super.init()
         window.delegate = self
-        spriteView.onPrimaryClick = { [weak self] in
-            self?.scene.playClickReaction()
-            NSSound(named: NSSound.Name("Pop"))?.play()
-            self?.onPrimaryClick?()
+        applyAlwaysOnTop()
+
+        // Feedback comes on the press. Waiting for mouse-up and then for the double-click
+        // interval (upstream's way of telling a click from a double-click) felt like a lag of half a second.
+        spriteView.onPress = { [weak self] in
+            guard let self else { return }
+            self.scene.playClickReaction()
+            if self.preferences.clickSound { NSSound(named: NSSound.Name("Pop"))?.play() }
+            self.requestActiveFrameRate(for: 0.6)
         }
+        spriteView.onPrimaryClick = { [weak self] in self?.onPrimaryClick?() }
         spriteView.onDoubleClick = { [weak self] in
             self?.scene.playClickReaction()
             self?.onDoubleClick?()
@@ -60,17 +83,67 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         spriteView.menuProvider = { [weak self] in self?.menuProvider?() }
         spriteView.onDragBegan = { [weak self] in self?.beginUserDrag() }
         spriteView.onDragEnded = { [weak self] in self?.endUserDrag() }
+        spriteView.onScale = { [weak self] factor in
+            self?.setScale((self?.scale ?? 1) * factor)
+        }
+        spriteView.onPointerDownChanged = { [weak self] _ in self?.updateFrameRate() }
+        scene.onVisualStateChange = { [weak self] _ in self?.updateFrameRate() }
+
         let displayLink = window.displayLink(target: self, selector: #selector(displayLinkDidFire(_:)))
-        displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        displayLink.preferredFrameRateRange = Self.frameRateRange(Self.activeFrameRate)
         displayLink.add(to: .main, forMode: .common)
         self.displayLink = displayLink
+
+        self.preferences.observe { [weak self] key in self?.preferenceChanged(key) }
         try scene.apply(character: character)
     }
 
     public func show() {
+        isHidden = false
+        spriteView.isPaused = false
+        displayLink?.isPaused = false
         window.orderFrontRegardless()
         scheduleRoam(after: 2.5)
     }
+
+    public func hide() {
+        cancelRoaming()
+        isHidden = true
+        window.orderOut(nil)
+        // Nothing is on screen, so there is nothing to draw or to watch for.
+        spriteView.isPaused = true
+        displayLink?.isPaused = true
+    }
+
+    // MARK: - Size
+
+    /// Sets the pet's size as a multiple of the normal size. Growing and shrinking happen around
+    /// its feet, so it stays where it is.
+    public func setScale(_ requested: CGFloat) {
+        // The change comes back through `preferenceChanged`, which does the actual resizing.
+        preferences.setScale(Double(requested))
+    }
+
+    private func applyScale() {
+        let newScale = CGFloat(preferences.scale)
+        guard abs(newScale - scale) > 0.0001 else { return }
+        cancelRoaming()
+        scale = newScale
+
+        let frame = window.frame
+        let size = Self.contentSize(for: newScale)
+        window.setContentSize(size)
+        window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.minY))
+        spriteView.frame = NSRect(origin: .zero, size: size)
+        scene.size = size
+        scene.relayout()
+
+        homeOrigin = window.frame.origin
+        persistHomeOrigin()
+        scheduleRoam(after: 1.5)
+    }
+
+    // MARK: - Appearance and reactions
 
     public func apply(character: PetCharacter) throws {
         try scene.apply(character: character)
@@ -107,23 +180,16 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         cancelRoaming()
         isPerformingActivity = true
         scene.setState(state)
+        requestActiveFrameRate(for: duration + 0.2)
         scheduleActivityTimer(after: duration) { [weak self] in
             self?.completeActivityStep()
         }
     }
 
-    public func hide() {
-        cancelRoaming()
-        window.orderOut(nil)
-    }
+    // MARK: - Roaming
 
     public func setRoamingEnabled(_ enabled: Bool) {
-        isRoamingEnabled = enabled
-        if enabled {
-            scheduleRoam(after: 1.5)
-        } else {
-            cancelRoaming()
-        }
+        preferences.roamingEnabled = enabled
     }
 
     public func setRoamingPaused(_ paused: Bool) {
@@ -159,10 +225,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         home: CGPoint,
         requestedOffset: CGVector,
         visibleFrame: CGRect,
-        windowSize: CGSize
+        windowSize: CGSize,
+        radius: CGFloat = 160
     ) -> CGPoint {
-        let horizontalRadius: CGFloat = 160
-        let offsetX = min(max(requestedOffset.dx, -horizontalRadius), horizontalRadius)
+        let offsetX = min(max(requestedOffset.dx, -radius), radius)
         return CGPoint(
             x: min(max(home.x + offsetX, visibleFrame.minX + 8), visibleFrame.maxX - windowSize.width - 8),
             y: min(max(home.y, visibleFrame.minY), visibleFrame.maxY - windowSize.height)
@@ -222,6 +288,62 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         )
     }
 
+    // MARK: - Preferences
+
+    private func preferenceChanged(_ key: PetPreferences.Key) {
+        switch key {
+        case .scale:
+            applyScale()
+        case .roamingEnabled:
+            if preferences.roamingEnabled {
+                scheduleRoam(after: 1.5)
+            } else {
+                cancelRoaming()
+            }
+        case .alwaysOnTop:
+            applyAlwaysOnTop()
+        case .activity, .roamRadius, .clickSound, .needsRate, .personality, .launchAtLogin:
+            // Read the moment they are used, or handled somewhere else.
+            break
+        }
+    }
+
+    private func applyAlwaysOnTop() {
+        window.level = preferences.alwaysOnTop ? PetWindow.alwaysOnTopLevel : .normal
+    }
+
+    // MARK: - Frame rate
+
+    /// Runs at full frame rate for a while, for a quick movement that is not a walk or a drag.
+    private func requestActiveFrameRate(for duration: TimeInterval) {
+        frameRateResetTask?.cancel()
+        setPreferredFrameRate(Self.activeFrameRate)
+        let task = DispatchWorkItem { [weak self] in self?.updateFrameRate() }
+        frameRateResetTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: task)
+    }
+
+    /// The looks that move fast enough to need every frame; everything else is slow enough at half.
+    private static let quickLooks: Set<PetVisualState> = [.walkLeft, .walkRight, .happy]
+
+    private func updateFrameRate() {
+        let movingQuickly = isRoaming || spriteView.isPointerDown || Self.quickLooks.contains(scene.visualState)
+        setPreferredFrameRate(movingQuickly ? Self.activeFrameRate : Self.restingFrameRate)
+    }
+
+    private func setPreferredFrameRate(_ frameRate: Int) {
+        guard frameRate != framesPerSecond else { return }
+        framesPerSecond = frameRate
+        spriteView.preferredFramesPerSecond = frameRate
+        displayLink?.preferredFrameRateRange = Self.frameRateRange(frameRate)
+    }
+
+    private static func frameRateRange(_ frameRate: Int) -> CAFrameRateRange {
+        CAFrameRateRange(minimum: Float(frameRate), maximum: Float(frameRate), preferred: Float(frameRate))
+    }
+
+    // MARK: - Activity
+
     private func beginUserDrag() {
         cancelRoaming()
     }
@@ -241,8 +363,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private func scheduleRoam(after delay: TimeInterval? = nil) {
         roamTimer?.invalidate()
         roamTimer = nil
-        guard isRoamingEnabled, !roamingPaused, !isRoaming, !isPerformingActivity else { return }
-        let interval = delay ?? Double.random(in: 4.5...10.5)
+        guard isRoamingEnabled, !roamingPaused, !isHidden, !isRoaming, !isPerformingActivity else { return }
+        // The more active the pet, the sooner it starts something.
+        let interval = delay ?? max(2, Double.random(in: 4.5...10.5) / preferences.activity)
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.beginActivityBurst() }
         }
@@ -301,16 +424,18 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private func beginRoam() {
         guard isRoamingEnabled, !roamingPaused, !isRoaming,
               let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
+        let radius = CGFloat(preferences.roamRadius)
         let direction: CGFloat = Bool.random() ? 1 : -1
         let requested = CGVector(
-            dx: direction * CGFloat.random(in: 70...160),
+            dx: direction * CGFloat.random(in: radius * 0.45...radius),
             dy: 0
         )
         let target = Self.boundedRoamTarget(
             home: homeOrigin,
             requestedOffset: requested,
             visibleFrame: visible,
-            windowSize: window.frame.size
+            windowSize: window.frame.size,
+            radius: radius
         )
         let current = window.frame.origin
         let distance = hypot(target.x - current.x, target.y - current.y)
@@ -347,18 +472,22 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
 
     private func updateMousePassThrough() {
+        let ignores: Bool
         if spriteView.shouldKeepReceivingMouseEvents {
-            window.ignoresMouseEvents = false
-            return
+            ignores = false
+        } else {
+            let screenPoint = NSEvent.mouseLocation
+            if !window.frame.contains(screenPoint) {
+                ignores = true
+            } else {
+                let windowPoint = window.convertPoint(fromScreen: screenPoint)
+                ignores = !scene.isOpaque(at: scene.convertPoint(fromView: windowPoint))
+            }
         }
-        let screenPoint = NSEvent.mouseLocation
-        guard window.frame.contains(screenPoint) else {
-            window.ignoresMouseEvents = true
-            return
+        // Telling the window server is not free, so only do it when something actually changes.
+        if window.ignoresMouseEvents != ignores {
+            window.ignoresMouseEvents = ignores
         }
-        let windowPoint = window.convertPoint(fromScreen: screenPoint)
-        let scenePoint = scene.convertPoint(fromView: windowPoint)
-        window.ignoresMouseEvents = !scene.isOpaque(at: scenePoint)
     }
 
     private func updateRoaming(at currentTime: TimeInterval) {

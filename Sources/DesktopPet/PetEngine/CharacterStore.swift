@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 public final class CharacterStore: ObservableObject {
     /// The pack shown when nothing has been selected yet.
-    public static let defaultCharacterID = "spongebob-pixel"
+    public static let defaultCharacterID = "jelly"
 
     @Published public private(set) var characters: [PetCharacter] = []
     @Published public private(set) var active: PetCharacter?

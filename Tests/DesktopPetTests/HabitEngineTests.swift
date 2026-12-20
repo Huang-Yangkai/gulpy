@@ -171,4 +171,45 @@ final class HabitEngineTests: XCTestCase {
 
         XCTAssertNotEqual(engine.currentState.mood, .hungry)
     }
+
+    @MainActor
+    func testNeedsRateFromSettingsScalesEverything() {
+        let store = try! ProfileStore(inMemory: true)
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        preferences.needsRate = 2
+        var initial = PetState()
+        initial.lastInteraction = Date().addingTimeInterval(-3600)
+        let engine = HabitEngine(
+            profile: PetProfile(name: "Mimi", personality: .independent),
+            initialState: initial,
+            store: store,
+            preferences: preferences
+        )
+
+        engine.evaluate()
+
+        // One hour at double speed: 2 × 0.125 of hunger.
+        XCTAssertEqual(engine.currentState.hunger, 0.25, accuracy: 0.001)
+        XCTAssertEqual(engine.currentState.energy, 1 - 2 * 0.06 * 0.9, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testPersonalityChosenInSettingsWins() {
+        let store = try! ProfileStore(inMemory: true)
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        preferences.personality = .lazy
+        var initial = PetState()
+        initial.hunger = 0.9
+        // The pet's own nature is playful (fills up by 0.6); settings say lazy (0.5).
+        let engine = HabitEngine(
+            profile: PetProfile(name: "Mimi", personality: .playful),
+            initialState: initial,
+            store: store,
+            preferences: preferences
+        )
+
+        engine.feed()
+
+        XCTAssertEqual(engine.currentState.hunger, 0.4, accuracy: 0.001)
+    }
 }

@@ -1,12 +1,15 @@
 import AppKit
 
 public final class PetWindow: NSPanel {
+    /// The window at normal size; every other size is a multiple of it.
     public static let contentSize = NSSize(width: 210, height: 230)
     private static let edgeInset: CGFloat = 8
+    /// Where the pet floats while "always on top" is on: above ordinary windows and menus.
+    public static let alwaysOnTopLevel = NSWindow.Level(Int(CGWindowLevelForKey(.screenSaverWindow)))
 
-    public init(contentView: NSView, origin: CGPoint) {
+    public init(contentView: NSView, origin: CGPoint, size: NSSize = PetWindow.contentSize) {
         super.init(
-            contentRect: NSRect(origin: origin, size: Self.contentSize),
+            contentRect: NSRect(origin: origin, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -14,7 +17,7 @@ public final class PetWindow: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
-        level = NSWindow.Level(Int(CGWindowLevelForKey(.screenSaverWindow)))
+        level = Self.alwaysOnTopLevel
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         hidesOnDeactivate = false
         isReleasedWhenClosed = false

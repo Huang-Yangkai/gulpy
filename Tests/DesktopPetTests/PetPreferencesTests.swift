@@ -1,0 +1,87 @@
+import XCTest
+@testable import DesktopPet
+
+final class PetPreferencesTests: XCTestCase {
+    @MainActor
+    func testValuesPersistAndComeBack() {
+        let defaults = MemoryDefaults()
+        let preferences = PetPreferences(defaults: defaults)
+
+        preferences.scale = 1.3
+        preferences.activity = 0.5
+        preferences.roamRadius = 320
+        preferences.needsRate = 2
+        preferences.personality = .clingy
+        preferences.alwaysOnTop = false
+        preferences.clickSound = false
+        preferences.roamingEnabled = false
+        preferences.launchAtLogin = true
+
+        let reloaded = PetPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.scale, 1.3)
+        XCTAssertEqual(reloaded.activity, 0.5)
+        XCTAssertEqual(reloaded.roamRadius, 320)
+        XCTAssertEqual(reloaded.needsRate, 2)
+        XCTAssertEqual(reloaded.personality, .clingy)
+        XCTAssertFalse(reloaded.alwaysOnTop)
+        XCTAssertFalse(reloaded.clickSound)
+        XCTAssertFalse(reloaded.roamingEnabled)
+        XCTAssertTrue(reloaded.launchAtLogin)
+    }
+
+    @MainActor
+    func testDefaultsMatchTheOldBehaviour() {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+
+        XCTAssertEqual(preferences.scale, 1)
+        XCTAssertEqual(preferences.activity, 1)
+        XCTAssertEqual(preferences.roamRadius, 160)
+        XCTAssertEqual(preferences.needsRate, 1)
+        XCTAssertNil(preferences.personality)
+        XCTAssertTrue(preferences.alwaysOnTop)
+        XCTAssertTrue(preferences.clickSound)
+        XCTAssertTrue(preferences.roamingEnabled)
+        XCTAssertFalse(preferences.launchAtLogin)
+    }
+
+    @MainActor
+    func testSizeIsKeptInRange() {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        var changes: [PetPreferences.Key] = []
+        preferences.observe { changes.append($0) }
+
+        preferences.setScale(99)
+        XCTAssertEqual(preferences.scale, PetPreferences.scaleRange.upperBound)
+        preferences.setScale(0.01)
+        XCTAssertEqual(preferences.scale, PetPreferences.scaleRange.lowerBound)
+        XCTAssertEqual(changes, [.scale, .scale])
+    }
+
+    @MainActor
+    func testOutOfRangeStoredValuesAreCorrectedWhenLoaded() {
+        let defaults = MemoryDefaults()
+        defaults.set(99.0, forKey: "desktoppet.pref.scale")
+        defaults.set(0.0, forKey: "desktoppet.pref.activity")
+        defaults.set(-5.0, forKey: "desktoppet.pref.needsRate")
+
+        let preferences = PetPreferences(defaults: defaults)
+
+        XCTAssertEqual(preferences.scale, PetPreferences.scaleRange.upperBound)
+        XCTAssertEqual(preferences.activity, PetPreferences.activityRange.lowerBound)
+        XCTAssertEqual(preferences.needsRate, PetPreferences.needsRateRange.lowerBound)
+    }
+
+    @MainActor
+    func testObserversHearOnlyRealChanges() {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        var changes: [PetPreferences.Key] = []
+        preferences.observe { changes.append($0) }
+
+        preferences.scale = 1
+        XCTAssertEqual(changes, [], "writing the value it already has is not a change")
+
+        preferences.scale = 1.2
+        preferences.clickSound.toggle()
+        XCTAssertEqual(changes, [.scale, .clickSound])
+    }
+}

@@ -1,9 +1,11 @@
 import Cocoa
+import ServiceManagement
 import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitEngineDelegate {
     private let characterStore = CharacterStore()
+    private let preferences = PetPreferences.shared
     private lazy var settingsViewModel = SettingsViewModel()
     private var petController: PetWindowController?
     private var settingsWindowController: NSWindowController?
@@ -17,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             return
         }
         do {
-            let pet = try PetWindowController(character: character)
+            let pet = try PetWindowController(character: character, preferences: preferences)
             pet.onDoubleClick = { [weak self] in self?.care(.play) }
             pet.menuProvider = { [weak self] in
                 let menu = NSMenu(title: "DesktopPet")
@@ -36,6 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
         startHabitEngine(with: ProfileStore.shared.fetchActive() ?? PetProfile(name: "咪咪"))
         setupStatusItem()
+        wireSettings()
+
+        // Settle the "launch at login" switch before reacting to it, so that correcting a stale
+        // value does not look like the user flipping it.
+        syncLaunchAtLogin()
+        preferences.observe { [weak self] key in self?.preferenceChanged(key) }
 
         NotificationCenter.default.addObserver(
             self,
@@ -43,31 +51,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+
+        // Handy while working on the panel: `open -a DesktopPet --args --settings [page]`
+        // opens it at launch, optionally on a given page (0 = 外观, 1 = 行为, 2 = 养成 …).
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--settings") {
+            let page = ProcessInfo.processInfo.arguments.dropFirst(index + 1).first.flatMap { Int($0) } ?? 0
+            openSettings(page: page)
+        }
     }
 
     // MARK: - Pet
 
-    private enum Care {
-        case feed, play, sleep, groom
-    }
-
     /// Applies one care action to the pet and lets it react.
-    private func care(_ kind: Care) {
+    private func care(_ action: CareAction) {
         guard let engine = habitEngine else { return }
-        switch kind {
-        case .feed:
-            engine.feed()
-            petController?.playReaction(.happy, duration: 1.0)
-        case .play:
-            engine.play()
-            petController?.playReaction(.happy, duration: 1.2)
-        case .sleep:
-            engine.putToSleep()
-            petController?.playReaction(.sleepy, duration: 1.6)
-        case .groom:
-            engine.care()
-            petController?.playReaction(.happy, duration: 1.0)
+        switch action {
+        case .feed: engine.feed()
+        case .play: engine.play()
+        case .sleep: engine.putToSleep()
+        case .groom: engine.care()
         }
+        let reaction = action.reaction
+        petController?.playReaction(reaction.state, duration: reaction.duration)
     }
 
     @objc private func feedPet() { care(.feed) }
@@ -76,11 +81,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     @objc private func groomPet() { care(.groom) }
 
     @objc private func selectCharacter(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String,
-              let character = characterStore.characters.first(where: { $0.id == id }) else { return }
+        guard let id = sender.representedObject as? String else { return }
+        activate(id)
+    }
+
+    /// Switches the pet on screen to another character.
+    private func activate(_ id: String) {
+        guard let character = characterStore.characters.first(where: { $0.id == id }) else { return }
         do {
             characterStore.select(character)
             try petController?.apply(character: character)
+            settingsViewModel.reloadCharacters()
         } catch {
             showError(error.localizedDescription)
         }
@@ -98,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         engine.delegate = self
         engine.start()
         habitEngine = engine
+        settingsViewModel.update(with: engine.currentState)
     }
 
     func habitEngine(_ engine: HabitEngine, didUpdate state: PetState) {
@@ -113,13 +125,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem?.button?.title = "🐾"
+        if let icon = StatusBarIcon.load() {
+            statusItem?.button?.image = icon
+        } else {
+            // Only when the resource bundle cannot be found; the silhouette is the normal case.
+            statusItem?.button?.title = "🐾"
+        }
         let menu = NSMenu(title: "DesktopPet")
         menu.delegate = self
         statusItem?.menu = menu
     }
 
-    /// Rebuilds the status menu each time it opens, so the character list is never stale.
+    /// Rebuilds the status menu each time it opens, so nothing in it is ever stale.
     func menuNeedsUpdate(_ menu: NSMenu) {
         for item in menu.items { menu.removeItem(item) }
         populate(menu)
@@ -134,6 +151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
         menu.addItem(.separator())
         menu.addItem(charactersItem())
+        menu.addItem(sizesItem())
+        let roaming = item("在附近走动", action: #selector(toggleRoaming))
+        roaming.state = preferences.roamingEnabled ? .on : .off
+        menu.addItem(roaming)
 
         menu.addItem(.separator())
         menu.addItem(item("设置…", action: #selector(openSettings), key: ","))
@@ -162,35 +183,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         return item
     }
 
+    private func sizesItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "大小")
+        for (label, scale) in zip(["小", "中", "大", "特大"], PetWindowController.scales) {
+            let option = self.item(label, action: #selector(selectScale(_:)))
+            option.representedObject = scale
+            option.state = abs(preferences.scale - Double(scale)) < 0.001 ? .on : .off
+            submenu.addItem(option)
+        }
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func selectScale(_ sender: NSMenuItem) {
+        guard let scale = sender.representedObject as? CGFloat else { return }
+        petController?.setScale(scale)
+    }
+
+    @objc private func toggleRoaming() {
+        preferences.roamingEnabled.toggle()
+    }
+
+    // MARK: - Preferences handled here
+
+    private func preferenceChanged(_ key: PetPreferences.Key) {
+        guard key == .launchAtLogin else { return }
+        do {
+            if preferences.launchAtLogin {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            // Put the switch back to how things really are, then explain.
+            preferences.launchAtLogin = SMAppService.mainApp.status == .enabled
+            showError("无法修改开机启动设置：\(error.localizedDescription)")
+        }
+    }
+
+    /// Makes the switch in the panel match what the system is set to do.
+    private func syncLaunchAtLogin() {
+        switch SMAppService.mainApp.status {
+        case .enabled: preferences.launchAtLogin = true
+        case .notRegistered, .notFound: preferences.launchAtLogin = false
+        default: break
+        }
+    }
+
     // MARK: - Settings window
 
-    @objc func openSettings() {
+    private func wireSettings() {
+        settingsViewModel.onPetGenerated = { [weak self] character in
+            self?.showGenerated(character)
+        }
+        settingsViewModel.onSelectCharacter = { [weak self] character in
+            self?.activate(character.id)
+        }
+        settingsViewModel.onCare = { [weak self] action in
+            self?.care(action)
+        }
+    }
+
+    @objc func openSettings(page: Int = 0) {
         if settingsWindowController == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 540),
                 styleMask: [.titled, .closable, .miniaturizable],
                 backing: .buffered,
                 defer: false
             )
             window.title = "DesktopPet 设置"
             window.center()
-            window.contentView = NSHostingView(rootView: SettingsView(
-                viewModel: settingsViewModel,
-                onMoodChanged: { [weak self] mood in
-                    self?.petController?.setRestingState(PetVisualState.resting(for: mood))
-                },
-                onPetGenerated: { [weak self] character in
-                    self?.show(character)
-                }
-            ))
+            window.contentView = NSHostingView(rootView: SettingsView(viewModel: settingsViewModel, initialPage: page))
             settingsWindowController = NSWindowController(window: window)
         }
+        settingsViewModel.reloadCharacters()
         settingsWindowController?.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     /// Switches the desktop pet over to a freshly generated character.
-    private func show(_ character: PetCharacter) {
+    private func showGenerated(_ character: PetCharacter) {
         do {
             try petController?.apply(character: character)
         } catch {

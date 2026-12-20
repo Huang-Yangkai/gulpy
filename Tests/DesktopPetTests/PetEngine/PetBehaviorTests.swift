@@ -1,4 +1,5 @@
 import CoreGraphics
+import SpriteKit
 import XCTest
 @testable import DesktopPet
 
@@ -103,9 +104,131 @@ final class PetBehaviorTests: XCTestCase {
 
         XCTAssertEqual(scene.children.count, 1)
         XCTAssertTrue(scene.children[0].children.isEmpty)
-        XCTAssertTrue(scene.isOpaque(at: CGPoint(x: 105, y: 110)))
-        XCTAssertFalse(scene.isOpaque(at: CGPoint(x: 34, y: 185)))
-        XCTAssertFalse(scene.isOpaque(at: CGPoint(x: 5, y: 225)))
+
+        // The jelly stands in the lower half of its cell.
+        XCTAssertTrue(scene.isOpaque(at: CGPoint(x: 105, y: 85)), "middle of the body")
+        XCTAssertTrue(scene.isOpaque(at: CGPoint(x: 105, y: 42)), "near its base")
+        XCTAssertFalse(scene.isOpaque(at: CGPoint(x: 105, y: 150)), "clear air above it")
+        XCTAssertFalse(scene.isOpaque(at: CGPoint(x: 30, y: 85)), "beside it, at body height")
+        XCTAssertFalse(scene.isOpaque(at: CGPoint(x: 34, y: 185)), "top-left corner")
+        XCTAssertFalse(scene.isOpaque(at: CGPoint(x: 5, y: 225)), "outside the sprite")
+    }
+
+    @MainActor
+    func testHitTestingFollowsTheFramesOfTheCurrentState() throws {
+        let store = CharacterStore()
+        let character = try XCTUnwrap(store.active)
+        let scene = PetScene(size: PetWindow.contentSize)
+        try scene.apply(character: character)
+
+        // Sleepy and confused are drawn in the bottom row of the sheet, hungry and bored too.
+        // If the sheet were sampled from the wrong row, these states would stop being clickable.
+        for state in [PetVisualState.walkLeft, .walkRight, .confused, .sleepy, .hungry, .bored] {
+            scene.setState(state)
+            XCTAssertTrue(scene.isOpaque(at: CGPoint(x: 105, y: 85)), "\(state): middle of the body")
+            // High enough to stay clear of the lifted frame of a hop.
+            XCTAssertFalse(scene.isOpaque(at: CGPoint(x: 105, y: 175)), "\(state): clear air above it")
+        }
+    }
+
+    @MainActor
+    func testResizingScalesThePetAroundItsFeet() throws {
+        let store = CharacterStore()
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(store.active),
+            preferences: PetPreferences(defaults: MemoryDefaults())
+        )
+        controller.setScale(1)
+        let before = controller.window.frame
+        let sprite = try XCTUnwrap(controller.scene.children.first)
+
+        controller.setScale(1.5)
+
+        XCTAssertEqual(controller.scale, 1.5)
+        XCTAssertEqual(controller.window.frame.size, NSSize(width: 315, height: 345))
+        XCTAssertEqual(sprite.frame.height, 315, accuracy: 0.001, "the character scales up exactly 1.5x")
+        // AppKit may nudge a window by up to a point to line it up with screen pixels.
+        XCTAssertEqual(controller.window.frame.minY, before.minY, accuracy: 1, "feet stay on the same spot")
+        XCTAssertEqual(controller.window.frame.midX, before.midX, accuracy: 1, "still centred on that spot")
+        // The clickable body follows along.
+        XCTAssertTrue(controller.scene.isOpaque(at: CGPoint(x: 157.5, y: 120)))
+
+        controller.setScale(1)
+        XCTAssertEqual(controller.scale, 1)
+    }
+
+    @MainActor
+    func testFrameRateDropsWhileThePetIsOnlyBreathing() throws {
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: PetPreferences(defaults: MemoryDefaults())
+        )
+
+        XCTAssertEqual(controller.framesPerSecond, PetWindowController.restingFrameRate)
+
+        controller.scene.setState(.walkLeft)
+        XCTAssertEqual(controller.framesPerSecond, PetWindowController.activeFrameRate)
+
+        controller.scene.setState(.idle)
+        XCTAssertEqual(controller.framesPerSecond, PetWindowController.restingFrameRate)
+    }
+
+    @MainActor
+    func testPressingThePetReactsAtOnce() throws {
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: PetPreferences(defaults: MemoryDefaults())
+        )
+        let view = try XCTUnwrap(controller.window.contentView as? PetSpriteView)
+        let sprite = try XCTUnwrap(controller.scene.children.first as? SKSpriteNode)
+        func event(_ type: NSEvent.EventType, clicks: Int) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: 100, y: 60), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: controller.window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: clicks, pressure: 1
+            )!
+        }
+        XCTAssertNil(sprite.action(forKey: "click"))
+
+        view.mouseDown(with: event(.leftMouseDown, clicks: 1))
+
+        // Not after mouse-up plus the double-click interval: the bounce starts on the press itself.
+        XCTAssertNotNil(sprite.action(forKey: "click"))
+
+        view.mouseUp(with: event(.leftMouseUp, clicks: 1))
+        XCTAssertFalse(view.isPointerDown)
+    }
+
+    @MainActor
+    func testHidingStopsDrawingAndShowingResumes() throws {
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: PetPreferences(defaults: MemoryDefaults())
+        )
+        let view = try XCTUnwrap(controller.window.contentView as? SKView)
+
+        controller.hide()
+        XCTAssertTrue(view.isPaused, "nothing is on screen, so nothing should be drawn")
+
+        controller.show()
+        XCTAssertFalse(view.isPaused)
+        controller.hide()   // leave nothing visible after the test
+    }
+
+    @MainActor
+    func testRoamTargetHonoursTheConfiguredRange() {
+        let visible = CGRect(x: 0, y: 90, width: 1200, height: 750)
+        let window = CGSize(width: 210, height: 230)
+        let far = PetWindowController.boundedRoamTarget(
+            home: CGPoint(x: 500, y: 300), requestedOffset: CGVector(dx: 900, dy: 0),
+            visibleFrame: visible, windowSize: window, radius: 300
+        )
+        let near = PetWindowController.boundedRoamTarget(
+            home: CGPoint(x: 500, y: 300), requestedOffset: CGVector(dx: 900, dy: 0),
+            visibleFrame: visible, windowSize: window, radius: 40
+        )
+        XCTAssertEqual(far.x, 800, accuracy: 0.001)
+        XCTAssertEqual(near.x, 540, accuracy: 0.001)
     }
 
     @MainActor

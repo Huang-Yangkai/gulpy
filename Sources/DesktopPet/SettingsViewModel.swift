@@ -5,13 +5,9 @@ import Observation
 @MainActor
 @Observable
 final class SettingsViewModel {
+    // MARK: Generating a pet from photos
+
     var petName: String = "咪咪"
-    var selectedMood: PetState.Mood = .happy {
-        didSet {
-            onMoodChanged?(selectedMood)
-        }
-    }
-    var isAlwaysOnTop: Bool = true
     var cartoonizerMode: CartoonizerMode = .local
     var cloudEndpointURL: String = ""
     var selectedSpecies: Species = .cat
@@ -20,8 +16,32 @@ final class SettingsViewModel {
     var hasCustomPet: Bool = false
     var previewImage: NSImage?
 
+    // MARK: Settings
+
+    /// Everything the user can configure. The panel binds straight to it.
+    let preferences: PetPreferences
+    /// The pets that can be shown right now.
+    private(set) var characters: [PetCharacter] = []
+    var selectedCharacterID: String = ""
+    /// The pet's needs, forwarded from the habit engine.
+    private(set) var needs = PetState()
+    /// The pet's current mood. Setting it by hand only previews a look until the next update.
+    var selectedMood: PetState.Mood = .happy {
+        didSet {
+            onMoodChanged?(selectedMood)
+        }
+    }
+    /// The personality shown in the panel. Until the user picks one it is the pet's default,
+    /// because `nil` in the preferences means "keep the pet's own nature".
+    var personality: Personality {
+        get { preferences.personality ?? .playful }
+        set { preferences.personality = newValue }
+    }
+
     var onMoodChanged: ((PetState.Mood) -> Void)?
     var onPetGenerated: ((PetCharacter) -> Void)?
+    var onSelectCharacter: ((PetCharacter) -> Void)?
+    var onCare: ((CareAction) -> Void)?
 
     private let segmenter: LocalSegmenting
     private let cartoonizer: Cartoonizing
@@ -34,17 +54,37 @@ final class SettingsViewModel {
         cartoonizer: Cartoonizing = Cartoonizer(),
         assetBuilder: AssetBuilder = AssetBuilder(),
         profileStore: ProfileStore? = nil,
-        characterStore: CharacterStore? = nil
+        characterStore: CharacterStore? = nil,
+        preferences: PetPreferences? = nil
     ) {
         self.segmenter = segmenter
         self.cartoonizer = cartoonizer
         self.assetBuilder = assetBuilder
         self.profileStore = profileStore ?? .shared
         self.characterStore = characterStore ?? CharacterStore()
+        self.preferences = preferences ?? .shared
     }
 
-    /// Mirrors the habit engine so the mood picker shows the pet's real mood.
+    // MARK: Settings
+
+    /// Reads the available pets again, e.g. after one was generated or imported.
+    func reloadCharacters() {
+        characters = characterStore.characters
+        selectedCharacterID = characterStore.active?.id ?? ""
+    }
+
+    func selectCharacter(_ id: String) {
+        guard let character = characters.first(where: { $0.id == id }) else { return }
+        onSelectCharacter?(character)
+    }
+
+    func care(_ action: CareAction) {
+        onCare?(action)
+    }
+
+    /// Mirrors the habit engine, so the panel shows the pet's real mood and needs.
     func update(with state: PetState) {
+        needs = state
         if selectedMood != state.mood {
             selectedMood = state.mood
         }
@@ -53,13 +93,14 @@ final class SettingsViewModel {
     func resetState() {
         petName = "咪咪"
         selectedMood = .happy
-        isAlwaysOnTop = true
         cartoonizerMode = .local
         cloudEndpointURL = ""
         selectedSpecies = .cat
         statusMessage = ""
         isProcessing = false
     }
+
+    // MARK: Generating a pet from photos
 
     func generatePet(from sourceURL: URL) async {
         isProcessing = true
@@ -96,6 +137,7 @@ final class SettingsViewModel {
             try profileStore.save(profile)
             let character = try characterStore.importPackage(from: packDirectory)
 
+            reloadCharacters()
             hasCustomPet = true
             statusMessage = "生成成功！"
             onPetGenerated?(character)

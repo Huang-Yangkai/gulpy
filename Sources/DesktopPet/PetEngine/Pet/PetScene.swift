@@ -36,16 +36,28 @@ public final class PetScene: SKScene {
     private let sprite = SKSpriteNode()
     private var character: PetCharacter?
     private var sheetTexture: SKTexture?
+    /// Only kept when the pack uses eye tracking, which has to redraw parts of the sheet.
     private var sheetImage: NSImage?
-    private var sheetBitmap: NSBitmapImageRep?
+    /// The sheet's alpha channel at low resolution, for hit testing. Row 0 is the top row.
+    private var alphaMask: [UInt8] = []
+    private var maskWidth = 0
+    private var maskHeight = 0
+    private var maskCellWidth = 0
+    private var maskCellHeight = 0
     public private(set) var visualState: PetVisualState = .idle
+    /// Called whenever the look changes, so the window controller can match the frame rate to it.
+    public var onVisualStateChange: ((PetVisualState) -> Void)?
     private var eyeTrackingConfig: EyeTrackingConfig?
     private var eyeVisibleStates: Set<String> = []
     private var gazeTextureCache: [GazeTextureKey: SKTexture] = [:]
     private var currentGaze: GazeDirection = .center
     private var lastGazeCheck: TimeInterval = 0
     private var lastGazeChange: TimeInterval = 0
-    private let spriteBottomPadding: CGFloat = 10
+    /// Space under the feet: 10 pt at the normal height, and it grows with the scene so that
+    /// every size is simply the normal one scaled up.
+    private var spriteBottomPadding: CGFloat { size.height / 23 }
+    /// Width ÷ height of one cell of the sprite sheet.
+    private var cellAspect: CGFloat = 1
 
     public override init(size: CGSize) {
         super.init(size: size)
@@ -68,18 +80,25 @@ public final class PetScene: SKScene {
         let texture = SKTexture(image: image)
         texture.filteringMode = filteringMode(for: character.manifest)
         sheetTexture = texture
-        sheetImage = image
+        // Eye tracking redraws parts of the sheet, so only packs that use it keep the full-size image.
+        sheetImage = character.manifest.eyeTracking == nil ? nil : image
         gazeTextureCache.removeAll()
         currentGaze = .center
-        if let data = image.tiffRepresentation {
-            sheetBitmap = NSBitmapImageRep(data: data)
-        }
-        let cellAspect = (image.size.width / CGFloat(character.manifest.grid.columns)) /
+        buildAlphaMask(from: image, grid: character.manifest.grid)
+        cellAspect = (image.size.width / CGFloat(character.manifest.grid.columns)) /
             (image.size.height / CGFloat(character.manifest.grid.rows))
-        let targetHeight: CGFloat = min(size.height - 12, 210)
-        sprite.size = CGSize(width: targetHeight * cellAspect, height: targetHeight)
         configureEyeTracking(character.manifest.eyeTracking)
-        setState(.idle)
+        visualState = .idle
+        relayout()
+    }
+
+    /// Fits the character to the scene's current size. Also called after the window is resized.
+    public func relayout() {
+        guard character != nil, sheetTexture != nil else { return }
+        // Room under the feet for the shadow, and the same amount of air above the head.
+        let targetHeight = size.height - spriteBottomPadding * 2
+        sprite.size = CGSize(width: targetHeight * cellAspect, height: targetHeight)
+        setState(visualState)
     }
 
     public func setState(_ state: PetVisualState) {
@@ -92,10 +111,11 @@ public final class PetScene: SKScene {
         switch state {
         case .idle:
             let isPixelArt = character?.manifest.usesPixelArtFiltering ?? true
-            let horizontalScale: CGFloat = isPixelArt ? 1.008 : 1.0
-            let verticalScale: CGFloat = isPixelArt ? 1.012 : 1.004
-            let verticalMovement: CGFloat = isPixelArt ? 1.0 : 0.5
-            let duration: TimeInterval = isPixelArt ? 1.05 : 1.6
+            // Smooth art breathes by squashing slightly around its feet; pixel art has to keep its grid.
+            let horizontalScale: CGFloat = isPixelArt ? 1.008 : 0.988
+            let verticalScale: CGFloat = isPixelArt ? 1.012 : 1.018
+            let verticalMovement: CGFloat = isPixelArt ? 1.0 : 0
+            let duration: TimeInterval = isPixelArt ? 1.05 : 1.8
             let inhale = SKAction.group([
                 .scaleX(to: horizontalScale, duration: duration),
                 .scaleY(to: verticalScale, duration: duration),
@@ -163,17 +183,19 @@ public final class PetScene: SKScene {
         default:
             break
         }
+        onVisualStateChange?(state)
     }
 
     public func playClickReaction() {
         sprite.removeAction(forKey: "click")
+        // Long enough to read as a bounce even in the first frames, which may still run at 30 fps.
         let squash = SKAction.group([
-            .scaleX(to: 1.10, duration: 0.08),
-            .scaleY(to: 0.90, duration: 0.08)
+            .scaleX(to: 1.10, duration: 0.10),
+            .scaleY(to: 0.90, duration: 0.10)
         ])
         let spring = SKAction.group([
-            .scaleX(to: 1.0, duration: 0.18),
-            .scaleY(to: 1.0, duration: 0.18)
+            .scaleX(to: 1.0, duration: 0.22),
+            .scaleY(to: 1.0, duration: 0.22)
         ])
         spring.timingMode = .easeOut
         sprite.run(.sequence([squash, spring]), withKey: "click")
@@ -211,7 +233,8 @@ public final class PetScene: SKScene {
         let phase = normalizedProgress * 2 * .pi
         let stepPulse = pow(sin(phase), 2)
         return PetWalkPose(
-            verticalOffset: stepPulse * 1.4,
+            // Mid-step the sprite leaves the ground, so a pet drawn with a lifted frame really hops.
+            verticalOffset: stepPulse * 5.0,
             rotation: sin(phase) * 0.010 * direction,
             xScale: 1 + stepPulse * 0.004,
             yScale: 1 - stepPulse * 0.003
@@ -235,7 +258,7 @@ public final class PetScene: SKScene {
     }
 
     public func isOpaque(at scenePoint: CGPoint) -> Bool {
-        guard let bitmap = sheetBitmap, let character else { return false }
+        guard let character, !alphaMask.isEmpty else { return false }
         let local = sprite.convert(scenePoint, from: self)
         let u = (local.x + sprite.anchorPoint.x * sprite.size.width) / sprite.size.width
         let v = (local.y + sprite.anchorPoint.y * sprite.size.height) / sprite.size.height
@@ -250,28 +273,28 @@ public final class PetScene: SKScene {
         }
 
         let columns = character.manifest.grid.columns
-        let rows = character.manifest.grid.rows
-        let cellWidth = bitmap.pixelsWide / columns
-        let cellHeight = bitmap.pixelsHigh / rows
+        let cellWidth = maskCellWidth
+        let cellHeight = maskCellHeight
         let hitPadding = character.manifest.effectiveHitPadding
         let radiusX = max(Int(ceil(hitPadding / sprite.size.width * CGFloat(cellWidth))), 1)
         let radiusY = max(Int(ceil(hitPadding / sprite.size.height * CGFloat(cellHeight))), 1)
 
         // SpriteKit advances animated textures independently. Test the union of the
         // current state's frames so the visible pose and its clickable area never drift apart.
-        let frameCount = columns * rows
+        let frameCount = columns * character.manifest.grid.rows
         let frameIndices = Set(character.manifest.frames(for: visualState)).filter {
             $0 >= 0 && $0 < frameCount
         }
         for frameIndex in frameIndices {
             let column = frameIndex % columns
             let topRow = frameIndex / columns
-            let pixelX = min(column * cellWidth + Int(u * CGFloat(cellWidth)), bitmap.pixelsWide - 1)
-            let bottomRowOrigin = bitmap.pixelsHigh - (topRow + 1) * cellHeight
-            let pixelY = min(bottomRowOrigin + Int(v * CGFloat(cellHeight)), bitmap.pixelsHigh - 1)
+            // Row 0 of the mask is the top row, while v is measured from the sprite's bottom.
+            let rowOrigin = topRow * cellHeight
+            let pixelX = min(column * cellWidth + Int(u * CGFloat(cellWidth)), maskWidth - 1)
+            let pixelY = min(rowOrigin + Int((1 - v) * CGFloat(cellHeight)), maskHeight - 1)
             let frameMinX = column * cellWidth
             let frameMaxX = frameMinX + cellWidth - 1
-            let frameMinY = bottomRowOrigin
+            let frameMinY = rowOrigin
             let frameMaxY = frameMinY + cellHeight - 1
 
             for y in max(pixelY - radiusY, frameMinY)...min(pixelY + radiusY, frameMaxY) {
@@ -279,13 +302,53 @@ public final class PetScene: SKScene {
                     let dx = CGFloat(x - pixelX) / CGFloat(radiusX)
                     let dy = CGFloat(y - pixelY) / CGFloat(radiusY)
                     guard dx * dx + dy * dy <= 1 else { continue }
-                    if (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.12 {
+                    if alphaMask[y * maskWidth + x] > 31 {
                         return true
                     }
                 }
             }
         }
         return false
+    }
+
+    /// Draws the sheet into a small bitmap once, so that hit testing reads plain bytes instead of
+    /// creating an `NSColor` for every pixel it checks, and without keeping a full-size copy of the sheet.
+    private func buildAlphaMask(from image: NSImage, grid: PetGrid) {
+        maskCellWidth = 96
+        let cellAspect = (image.size.width / CGFloat(grid.columns)) / (image.size.height / CGFloat(grid.rows))
+        maskCellHeight = max(1, Int((CGFloat(maskCellWidth) / cellAspect).rounded()))
+        maskWidth = grid.columns * maskCellWidth
+        maskHeight = grid.rows * maskCellHeight
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: maskWidth, pixelsHigh: maskHeight, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bitmapFormat: [], bytesPerRow: 0, bitsPerPixel: 0
+        ), let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
+            alphaMask = []
+            return
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSColor.clear.setFill()
+        NSRect(x: 0, y: 0, width: maskWidth, height: maskHeight).fill()
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: maskWidth, height: maskHeight),
+            from: .zero, operation: .copy, fraction: 1, respectFlipped: false,
+            hints: [.interpolation: NSImageInterpolation.high.rawValue]
+        )
+        NSGraphicsContext.restoreGraphicsState()
+
+        var mask = [UInt8](repeating: 0, count: maskWidth * maskHeight)
+        if let data = bitmap.bitmapData {
+            let stride = bitmap.bytesPerRow
+            for y in 0..<maskHeight {
+                for x in 0..<maskWidth {
+                    mask[y * maskWidth + x] = data[y * stride + x * 4 + 3]
+                }
+            }
+        }
+        alphaMask = mask
     }
 
     private func configureEyeTracking(_ config: EyeTrackingConfig?) {

@@ -1,0 +1,52 @@
+import XCTest
+@testable import DesktopPet
+
+final class SettingsViewModelTests: XCTestCase {
+    @MainActor
+    func testCareButtonsReachTheApp() {
+        let viewModel = SettingsViewModel(preferences: PetPreferences(defaults: MemoryDefaults()))
+        var received: [CareAction] = []
+        viewModel.onCare = { received.append($0) }
+
+        viewModel.care(.feed)
+        viewModel.care(.groom)
+
+        XCTAssertEqual(received, [.feed, .groom])
+    }
+
+    @MainActor
+    func testCharacterPickerShowsTheActivePetAndForwardsPicks() {
+        let viewModel = SettingsViewModel(preferences: PetPreferences(defaults: MemoryDefaults()))
+        var picked: [String] = []
+        viewModel.onSelectCharacter = { picked.append($0.id) }
+
+        viewModel.reloadCharacters()
+
+        XCTAssertEqual(viewModel.selectedCharacterID, CharacterStore.defaultCharacterID)
+        XCTAssertTrue(viewModel.characters.contains { $0.id == CharacterStore.defaultCharacterID })
+
+        viewModel.selectCharacter(CharacterStore.defaultCharacterID)
+        viewModel.selectCharacter("no-such-character")
+        XCTAssertEqual(picked, [CharacterStore.defaultCharacterID], "an unknown id is ignored")
+    }
+
+    @MainActor
+    func testPersonalityPickerWritesThePreference() {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        let viewModel = SettingsViewModel(preferences: preferences)
+        XCTAssertEqual(viewModel.personality, .playful, "shown as the default until the user picks one")
+
+        viewModel.personality = .lazy
+
+        XCTAssertEqual(preferences.personality, .lazy)
+    }
+
+    @MainActor
+    func testEveryCareActionHasAReaction() {
+        for action in CareAction.allCases {
+            XCTAssertFalse(action.title.isEmpty)
+            XCTAssertFalse(action.symbol.isEmpty)
+            XCTAssertGreaterThan(action.reaction.duration, 0)
+        }
+    }
+}
