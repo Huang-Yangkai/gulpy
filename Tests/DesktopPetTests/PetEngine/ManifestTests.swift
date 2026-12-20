@@ -20,7 +20,7 @@ final class ManifestTests: XCTestCase {
         XCTAssertEqual(jelly.manifest.walkFrameDuration, 0.30)
         // The body and the details are two sheets on the same grid, and the body can be recoloured.
         XCTAssertNotNil(NSImage(contentsOf: try XCTUnwrap(jelly.detailsSheetURL)))
-        XCTAssertEqual(jelly.manifest.tintBaseColor, "#7AE0BA")
+        XCTAssertEqual(jelly.manifest.tintBaseColor, "#7CE6BB")
     }
 
     @MainActor

@@ -153,7 +153,16 @@ private struct BehaviourTab: View {
             }
 
             Section("声音") {
-                Toggle("点它的时候有音效", isOn: $preferences.clickSound)
+                Toggle("音效", isOn: $preferences.soundEnabled)
+                LabeledContent("音量") {
+                    HStack {
+                        Slider(value: $preferences.soundVolume, in: 0...1)
+                        Text("\(Int((preferences.soundVolume * 100).rounded())) %")
+                            .monospacedDigit()
+                            .frame(width: 52, alignment: .trailing)
+                    }
+                }
+                .disabled(!preferences.soundEnabled)
             }
         }
         .formStyle(.grouped)

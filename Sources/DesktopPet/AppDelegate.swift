@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         do {
             let pet = try PetWindowController(character: character, preferences: preferences)
             pet.onDoubleClick = { [weak self] in self?.care(.play) }
+            pet.onSound = { [weak self] sound in self?.play(sound) }
             pet.menuProvider = { [weak self] in
                 let menu = NSMenu(title: "DesktopPet")
                 self?.populate(menu)
@@ -85,8 +86,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         case .sleep: engine.putToSleep()
         case .groom: engine.care()
         }
+        play(action == .sleep ? .sleep : .happy)
         let reaction = action.reaction
         petController?.playReaction(reaction.state, duration: reaction.duration, effect: action.effect)
+    }
+
+    private func play(_ sound: PetSound) {
+        guard preferences.soundEnabled else { return }
+        PetSoundPlayer.play(sound, volume: preferences.soundVolume)
     }
 
     @objc private func feedPet() { care(.feed) }

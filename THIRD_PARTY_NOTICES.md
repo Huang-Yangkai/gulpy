@@ -72,7 +72,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Artwork
+### Artwork and sounds
 
-No artwork from OceanPet is included. The default character "果冻" (the jelly), the app icon and
-the menu bar icon are original and are drawn by `scripts/art/make_jelly.py`.
+No artwork or sounds from OceanPet are included. The default character "果冻" (the jelly, drawn
+as a piece of translucent glass), the app icon and the menu bar icon are original and are drawn by
+`scripts/art/make_jelly.py`. The sound effects are synthesised by `scripts/art/make_sounds.py`;
+nothing is recorded.

@@ -30,13 +30,17 @@ SHEET_RESOLUTION = 1.75
 
 INK = "#123B2E"          # eyes and mouth
 BLUSH = "#FF7F98"
-BODY_TOP, BODY_BOTTOM, BODY_SHADE = "#B7F6DC", "#3ECB98", "#0B8A60"
+# The body is drawn as a piece of translucent glass: light passes through the top, the material
+# looks thicker towards the bottom, light grazes the rim and is focused into a bright spot near
+# the base. BODY_* are the colours of that material, from top to bottom.
+BODY_TOP, BODY_MIDDLE, BODY_LOW, BODY_BOTTOM = "#A6F2D0", "#6FE4BA", "#3FCE9E", "#22B584"
+BODY_DEPTH, BODY_EDGE = "#07674D", "#0A6B52"
 ICON_TILE_TOP, ICON_TILE_BOTTOM = "#4ADEA0", "#059669"
 
-# The artwork is drawn in two layers that share one grid. The body layer can be recoloured at
-# runtime without touching the face, blush and highlights, which live in the details layer.
+# The artwork is drawn in two layers that share one grid. The body layer, glass and all, can be
+# recoloured at runtime without touching the face and blush, which live in the details layer.
 # "tintBaseColor" in the manifest is the body's typical colour, as #RRGGBB.
-TINT_BASE_COLOR = "#7AE0BA"
+TINT_BASE_COLOR = "#7CE6BB"
 
 # The dome, in the pet's own coordinates: 304 wide, its base on y = 440.
 BODY = ("M40 392 C40 296 108 236 192 236 C276 236 344 296 344 392 "
@@ -96,23 +100,63 @@ def pth(d, fill="none", stroke=None, sw=0.0, extra=""):
     return f'<path d="{d}" fill="{fill}"{st}{extra}/>'
 
 
+def stop(offset, colour, opacity):
+    return f'<stop offset="{offset}" stop-color="{colour}" stop-opacity="{opacity}"/>'
+
+
 DEFS = (
+    # The material itself: nearly clear at the top, where light enters, thick at the bottom.
     f'<linearGradient id="j-base" gradientUnits="userSpaceOnUse" x1="0" y1="236" x2="0" y2="440">'
-    f'<stop offset="0" stop-color="{BODY_TOP}"/><stop offset="1" stop-color="{BODY_BOTTOM}"/></linearGradient>'
-    f'<linearGradient id="j-shade" gradientUnits="userSpaceOnUse" x1="0" y1="236" x2="0" y2="440">'
-    f'<stop offset="0.55" stop-color="{BODY_SHADE}" stop-opacity="0"/>'
-    f'<stop offset="1" stop-color="{BODY_SHADE}" stop-opacity="0.42"/></linearGradient>'
-    '<radialGradient id="gloss"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.7"/>'
+    + stop(0, BODY_TOP, 0.6) + stop(0.42, BODY_MIDDLE, 0.72) + stop(0.8, BODY_LOW, 0.86)
+    + stop(1, BODY_BOTTOM, 0.95) + '</linearGradient>'
+    # Thickness: the lower part sits in its own shadow.
+    f'<linearGradient id="j-depth" gradientUnits="userSpaceOnUse" x1="0" y1="340" x2="0" y2="440">'
+    + stop(0, BODY_DEPTH, 0) + stop(1, BODY_DEPTH, 0.42) + '</linearGradient>'
+    # Light grazing the rim: bright where the light comes from (upper left), faint at the far side.
+    f'<linearGradient id="j-rim" gradientUnits="userSpaceOnUse" x1="70" y1="250" x2="320" y2="430">'
+    + stop(0, "#FFFFFF", 0.9) + stop(0.5, "#FFFFFF", 0.38) + stop(1, "#FFFFFF", 0.12) + '</linearGradient>'
+    '<radialGradient id="gloss"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.78"/>'
     '<stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>'
+    '<linearGradient id="j-streak" x1="0" y1="0" x2="1" y2="0">'
+    '<stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="0.25" stop-color="#FFFFFF" stop-opacity="0.95"/>'
+    '<stop offset="0.7" stop-color="#FFFFFF" stop-opacity="0.9"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>'
+    '</linearGradient>'
+    # Light that went through the glass, focused near the base.
+    f'<radialGradient id="j-caustic"><stop offset="0" stop-color="#F2FFF8" stop-opacity="0.6"/>'
+    '<stop offset="1" stop-color="{BODY_TOP}" stop-opacity="0"/></radialGradient>'
     f'<clipPath id="j-clip"><path d="{BODY}"/></clipPath>'
 )
 
-BODY_SVG = pth(BODY, "url(#j-base)") + f'<g clip-path="url(#j-clip)">{pth(BODY, "url(#j-shade)")}</g>'
-GLOSS_SVG = (
-    f'<g clip-path="url(#j-clip)">'
-    + '<ellipse cx="150" cy="298" rx="64" ry="38" fill="url(#gloss)" transform="rotate(-16 150 298)"/>'
-    + ell(238, 274, 10, 7, "#FFFFFF", ' opacity="0.55"')
-    + "</g>"
+
+def outline_stroke(width, paint, opacity):
+    """The body's outline as a stroke, to be clipped to the body: an inner band along the edge."""
+    return (f'<path d="{BODY}" fill="none" stroke="{paint}" stroke-width="{width}" '
+            f'stroke-opacity="{opacity}" stroke-linejoin="round"/>')
+
+
+def inside(*parts):
+    return f'<g clip-path="url(#j-clip)">{"".join(parts)}</g>'
+
+
+# The body as a material: glass with light playing on it.
+BODY_SVG = (
+    pth(BODY, "url(#j-base)")
+    + inside(
+        # Thickness, then the light that comes through at the bottom.
+        pth(BODY, "url(#j-depth)"),
+        '<ellipse cx="192" cy="419" rx="84" ry="24" fill="url(#j-caustic)"/>',
+        ell(196, 430, 118, 8, "#FFFFFF", ' opacity="0.2"'),
+        # Reflections: one broad and soft, one long and bright, two small and sharp.
+        '<ellipse cx="140" cy="298" rx="74" ry="46" fill="url(#gloss)" transform="rotate(-18 140 298)"/>',
+        '<ellipse cx="122" cy="280" rx="38" ry="11" fill="url(#j-streak)" transform="rotate(-27 122 280)" opacity="0.95"/>',
+        ell(238, 266, 7.5, 6, "#FFFFFF", ' opacity="0.92"'),
+        ell(252, 260, 3.2, 2.6, "#FFFFFF", ' opacity="0.6"'),
+        # A faint second reflection on the far side, where the room is mirrored in the glass.
+        pth("M306 318 Q 330 352 322 394", "none", "#FFFFFF", 7, extra=' opacity="0.3"'),
+        # The rim: lit, then a trace of shadow so that the outline holds on light backgrounds too.
+        outline_stroke(20, "url(#j-rim)", 0.6),
+        outline_stroke(6, BODY_EDGE, 0.24),
+    )
 )
 
 EYE_Y, EYE_L, EYE_R, EYE_RX, EYE_RY = 344.0, 156.0, 228.0, 10.5, 16.0
@@ -232,7 +276,7 @@ def jelly(expr="idle", squash=(1.0, 1.0), lift=0.0, look=0.0, layer="all"):
         # hops or is picked up.
         inner += BODY_SVG
     if layer != "body":
-        inner += GLOSS_SVG + face(expr, look)
+        inner += face(expr, look)
     s += (f'<g transform="translate(192 {n(BASE_Y - lift)}) scale({sx:.3f} {sy:.3f}) translate(-192 -440)">'
           + inner + "</g>")
     if layer != "body":

@@ -389,6 +389,12 @@ public final class PetScene: SKScene {
     public private(set) var isCarried = false
     /// How high the body floats above the ground: while carried, otherwise zero.
     private var lift: CGFloat = 0
+    /// How far up the body is lifted when it is picked up, as a share of its height.
+    private static let carryLift: Double = 0.102
+    /// How hard the dropped body is pulled back down, in body heights per second squared. Kept
+    /// well below real gravity: a jelly only ever comes down from its own small height, and
+    /// setting it down should be a settle, not a thud.
+    private static let landingGravity: Double = 0.5
 
     /// Whether the body is out of shape or still moving.
     public var isJiggling: Bool { jelly.isActive }
@@ -426,7 +432,7 @@ public final class PetScene: SKScene {
 
         let floor = spriteBottomPadding
         let start = sprite.position.y - floor
-        let height = bodyHeight * 0.102
+        let height = bodyHeight * Self.carryLift
         lift = height
         let riseTime: TimeInterval = 0.18
         let rise = SKAction.customAction(withDuration: riseTime) { node, elapsedTime in
@@ -456,8 +462,8 @@ public final class PetScene: SKScene {
         let floor = spriteBottomPadding
         let height = max(sprite.position.y - floor, 0)
         lift = 0
-        // Free fall from the height it was held at; never shorter than a blink, so it reads as a drop.
-        let fallTime = max(Double((2 * height / 2600).squareRoot()), 0.06)
+        // The drop from the height it was held at: quick, but not abrupt.
+        let fallTime = max(Double((2 * Double(height) / 1600).squareRoot()), 0.07)
         let fall = SKAction.customAction(withDuration: fallTime) { node, elapsedTime in
             let t = CGFloat(min(elapsedTime / fallTime, 1))
             node.position = CGPoint(x: node.position.x, y: floor + height * (1 - t * t))
@@ -466,17 +472,20 @@ public final class PetScene: SKScene {
         sprite.run(.group([fall, relax]), withKey: "carry")
         shadowSprite.run(.group([.scale(to: 1, duration: fallTime), .fadeAlpha(to: 1, duration: fallTime)]), withKey: "shadow")
 
-        // The speed it arrives at, in body heights per second.
-        let landing = max(CGFloat((2 * 2600 * Double(height)).squareRoot()) / bodyHeight, 1.4)
+        // How hard it lands, as a speed in body heights per second. The pet has only been lifted a
+        // tenth of a body height, so set down gently it all but settles. It is worked out in body
+        // heights so that a small pet reacts exactly like a big one. Whatever the hand was doing
+        // when it let go is already in the body, and simply carries on.
+        let landing = CGFloat((2 * Self.landingGravity * Double(Self.carryLift)).squareRoot())
         DispatchQueue.main.asyncAfter(deadline: .now() + fallTime + 0.01) { [weak self] in
             // It may have been picked up again in the meantime; then there is nothing to land.
             guard let self, !self.isCarried else { return }
             self.sprite.removeAction(forKey: "carry")
-            self.jelly.stand()
+            self.jelly.settleOntoTheGround()
             self.jelly.bump(downwards: landing)
-            self.onQuickMotion?(1.6)
+            self.onQuickMotion?(1.2)
         }
-        onQuickMotion?(fallTime + 1.8)
+        onQuickMotion?(fallTime + 1.4)
     }
 
     /// Runs the soft body for this frame: tells it how the window moved, lets it swing, and draws

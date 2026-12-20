@@ -269,6 +269,8 @@ final class PetBehaviorTests: XCTestCase {
         )
         let view = try XCTUnwrap(controller.window.contentView as? PetSpriteView)
         let sprite = try XCTUnwrap(controller.scene.body)
+        var sounds: [PetSound] = []
+        controller.onSound = { sounds.append($0) }
         func event(_ type: NSEvent.EventType, clicks: Int) -> NSEvent {
             NSEvent.mouseEvent(
                 with: type, location: CGPoint(x: 100, y: 60), modifierFlags: [],
@@ -282,6 +284,7 @@ final class PetBehaviorTests: XCTestCase {
 
         // Not after mouse-up plus the double-click interval: the body reacts on the press itself.
         XCTAssertTrue(controller.scene.isJiggling)
+        XCTAssertEqual(sounds, [.squish], "and asks for its sound at the same moment")
 
         view.mouseUp(with: event(.leftMouseUp, clicks: 1))
         XCTAssertFalse(view.isPointerDown)
@@ -520,6 +523,108 @@ final class PetBehaviorTests: XCTestCase {
         let shadowMiddle = scene.shadowMiddleY
         XCTAssertLessThan(shadowMiddle, bodyBase, "it sits under the body's base")
         XCTAssertGreaterThan(shadowMiddle, scene.body.frame.minY, "and stays inside the window")
+    }
+
+    @MainActor
+    func testBeingCarriedAsksForALiftAndThenALandingSound() throws {
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: PetPreferences(defaults: MemoryDefaults())
+        )
+        var sounds: [PetSound] = []
+        controller.onSound = { sounds.append($0) }
+
+        controller.demoCarry()
+
+        XCTAssertEqual(sounds, [.lift], "the moment it is picked up")
+        let done = expectation(description: "let go of")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { done.fulfill() }
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(sounds, [.lift, .land], "and when it has been set down")
+    }
+
+    @MainActor
+    func testSettingItDownGentlyBarelyDisturbsIt() throws {
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: PetPreferences(defaults: MemoryDefaults())
+        )
+        let scene = controller.scene
+        var time: TimeInterval = 0
+        func tick(_ frames: Int, _ body: (Int) -> Void = { _ in }) {
+            for frame in 0..<frames { body(frame); time += 1.0 / 60; scene.update(time) }
+        }
+
+        // Picked up, held still until everything has calmed down, and then set down.
+        scene.startCarry(at: CGPoint(x: controller.window.frame.width / 2, y: controller.window.frame.height * 0.6))
+        tick(150)
+        XCTAssertLessThan(scene.deformation, 0.002, "hanging still before it is let go")
+        scene.endCarry()
+        // The landing itself happens a moment after the fall, on the main queue.
+        let landed = expectation(description: "landed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed.fulfill() }
+        wait(for: [landed], timeout: 3)
+        // What the landing does to a body that was doing nothing at all.
+        var worstAfterLanding: CGFloat = 0
+        tick(150) { _ in worstAfterLanding = max(worstAfterLanding, scene.deformation) }
+        XCTAssertLessThan(worstAfterLanding, 0.02, "put down gently: it settles, it does not bounce (was \(worstAfterLanding))")
+    }
+
+    @MainActor
+    func testLettingGoMidSwingOnlyCarriesOnWhatWasAlreadyHappening() throws {
+        let controller = try PetWindowController(
+            character: try XCTUnwrap(CharacterStore().active),
+            preferences: PetPreferences(defaults: MemoryDefaults())
+        )
+        let scene = controller.scene
+        let startY = controller.window.frame.minY
+        var time: TimeInterval = 0
+        func tick(_ frames: Int, _ body: (Int) -> Void = { _ in }) {
+            for frame in 0..<frames { body(frame); time += 1.0 / 60; scene.update(time) }
+        }
+
+        scene.startCarry(at: CGPoint(x: controller.window.frame.width / 2, y: controller.window.frame.height * 0.6))
+        tick(10)
+        // Shaken hard, and let go while it is still swinging ...
+        tick(30) { frame in
+            controller.window.setFrameOrigin(NSPoint(x: controller.window.frame.minX + (frame % 8 < 4 ? -8 : 8), y: startY))
+        }
+        let justBefore = scene.deformation
+        XCTAssertGreaterThan(justBefore, 0.03, "it is swinging when let go")
+        scene.endCarry()
+        let landed = expectation(description: "landed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed.fulfill() }
+        wait(for: [landed], timeout: 3)
+        // ... after which nothing new happens: it only calms down from here.
+        var after: CGFloat = 0
+        tick(240) { _ in after = max(after, scene.deformation) }
+        XCTAssertLessThanOrEqual(after, justBefore * 1.6 + 0.01, "letting go is not a jolt in itself (was \(justBefore) before, \(after) after)")
+    }
+
+    @MainActor
+    func testAPokeIsADimpleNotABounce() throws {
+        let store = CharacterStore()
+        let scene = PetScene(size: PetWindow.contentSize)
+        try scene.apply(character: try XCTUnwrap(store.active))
+        var time: TimeInterval = 0
+        func tick(_ frames: Int, _ body: (Int) -> Void = { _ in }) {
+            for frame in 0..<frames { body(frame); time += 1.0 / 60; scene.update(time) }
+        }
+
+        scene.playClickReaction(at: CGPoint(x: 105, y: 75))
+        var worst: CGFloat = 0
+        tick(60) { _ in worst = max(worst, scene.deformation) }
+        XCTAssertLessThan(worst, 0.035, "a finger leaves a dimple, it does not set the whole body off")
+    }
+
+    @MainActor
+    func testEverySoundIsThereAndShort() {
+        for sound in PetSound.allCases {
+            let player = PetSoundPlayer.load(sound)
+            XCTAssertNotNil(player, "\(sound).wav is missing from the app's resources")
+            XCTAssertGreaterThan(player?.duration ?? 0, 0.05, "\(sound)")
+            XCTAssertLessThan(player?.duration ?? 10, 1.0, "\(sound): a sound effect, not a tune")
+        }
     }
 
     @MainActor

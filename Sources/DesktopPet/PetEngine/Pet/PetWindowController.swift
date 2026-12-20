@@ -11,6 +11,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     public var onDoubleClick: (() -> Void)?
     public var menuProvider: (() -> NSMenu?)?
     public var onMove: ((NSRect) -> Void)?
+    /// Asks for a sound: a poke, being picked up, being set down. The engine does not play them.
+    public var onSound: ((PetSound) -> Void)?
 
     /// The sizes offered in the menu, as multiples of the normal size.
     public static let scales: [CGFloat] = [0.75, 1, 1.25, 1.5]
@@ -73,7 +75,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         spriteView.onPress = { [weak self] point in
             guard let self else { return }
             self.scene.playClickReaction(at: point)
-            if self.preferences.clickSound { NSSound(named: NSSound.Name("Pop"))?.play() }
+            self.onSound?(.squish)
             self.requestActiveFrameRate(for: 0.6)
         }
         spriteView.onPrimaryClick = { [weak self] in self?.onPrimaryClick?() }
@@ -319,7 +321,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             scene.setBodyColor(preferences.bodyColor)
         case .opacity:
             scene.setOpacity(preferences.opacity)
-        case .activity, .roamRadius, .clickSound, .needsRate, .personality, .launchAtLogin:
+        case .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
         }
@@ -364,13 +366,18 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private func beginUserDrag(at point: CGPoint) {
         cancelRoaming()
         scene.startCarry(at: point)
+        onSound?(.lift)
     }
 
     private func endUserDrag() {
         homeOrigin = window.frame.origin
         persistHomeOrigin()
-        // Let go: it drops back onto the ground and lands with a wobble.
+        // Let go: it drops back onto the ground and lands with a wobble. The sound waits for the
+        // short fall to be over.
         scene.endCarry()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.onSound?(.land)
+        }
         scheduleRoam(after: 2.5)
     }
 

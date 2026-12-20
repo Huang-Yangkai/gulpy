@@ -32,7 +32,7 @@ public final class PetPreferences {
 
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
-             bodyColorHex, opacity
+             bodyColorHex, opacity, soundEnabled, soundVolume
     }
 
     public static let scaleRange: ClosedRange<Double> = 0.5...2
@@ -63,8 +63,13 @@ public final class PetPreferences {
     public var roamRadius: Double {
         didSet { if roamRadius != oldValue { changed(.roamRadius) } }
     }
-    public var clickSound: Bool {
-        didSet { if clickSound != oldValue { changed(.clickSound) } }
+    /// Whether the pet makes sounds at all.
+    public var soundEnabled: Bool {
+        didSet { if soundEnabled != oldValue { changed(.soundEnabled) } }
+    }
+    /// How loud they are: 1 is full volume.
+    public var soundVolume: Double {
+        didSet { if soundVolume != oldValue { changed(.soundVolume) } }
     }
     /// How fast the pet's needs grow. 1 is normal.
     public var needsRate: Double {
@@ -106,7 +111,9 @@ public final class PetPreferences {
         roamingEnabled = flag(.roamingEnabled, legacy: "desktoppet.roaming-enabled") ?? true
         activity = Self.clamp(number(.activity) ?? 1, to: Self.activityRange)
         roamRadius = Self.clamp(number(.roamRadius) ?? 160, to: Self.roamRadiusRange)
-        clickSound = flag(.clickSound) ?? true
+        // "soundEnabled" used to be called "clickSound", when the poke was the only sound there was.
+        soundEnabled = flag(.soundEnabled, legacy: Self.defaultsKey(.clickSound)) ?? true
+        soundVolume = number(.soundVolume) ?? 0.7
         needsRate = Self.clamp(number(.needsRate) ?? 1, to: Self.needsRateRange)
         personality = (defaults.object(forKey: Self.defaultsKey(.personality)) as? String).flatMap(Personality.init(rawValue:))
         launchAtLogin = flag(.launchAtLogin) ?? false
@@ -121,6 +128,11 @@ public final class PetPreferences {
 
     /// The body colour as a colour, or `nil` for the artwork's own one.
     public var bodyColor: NSColor? { bodyColorHex.flatMap(NSColor.init(hex:)) }
+
+    /// Sets the volume, keeping it between silent and full.
+    public func setSoundVolume(_ value: Double) {
+        soundVolume = min(max(value, 0), 1)
+    }
 
     /// Sets the opacity, keeping it inside `opacityRange`.
     public func setOpacity(_ value: Double) {
@@ -153,7 +165,9 @@ public final class PetPreferences {
         case .roamingEnabled: defaults.set(roamingEnabled, forKey: name)
         case .activity: defaults.set(activity, forKey: name)
         case .roamRadius: defaults.set(roamRadius, forKey: name)
-        case .clickSound: defaults.set(clickSound, forKey: name)
+        case .soundEnabled: defaults.set(soundEnabled, forKey: name)
+        case .soundVolume: defaults.set(soundVolume, forKey: name)
+        case .clickSound: break   // the old name of "soundEnabled"; only ever read, to move it over
         case .needsRate: defaults.set(needsRate, forKey: name)
         case .personality:
             if let personality { defaults.set(personality.rawValue, forKey: name) } else { defaults.removeObject(forKey: name) }

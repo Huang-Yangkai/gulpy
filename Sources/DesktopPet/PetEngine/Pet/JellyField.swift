@@ -140,8 +140,22 @@ struct JellyField {
 
     // MARK: - What holds it
 
+    /// How long the bottom row takes to settle onto the ground when the pet is set down.
+    private static let settleTime: TimeInterval = 0.3
+    /// How much of that is left; zero when the bottom row simply is held.
+    private var settling: TimeInterval = 0
+
+    /// Put down: from now on the bottom row is drawn to its place and held there, the way feet
+    /// take hold of the ground. It is eased there rather than fixed in an instant, so that a body
+    /// which is still swinging when it is let go carries on swinging instead of being yanked.
+    mutating func settleOntoTheGround() {
+        settling = Self.settleTime
+        for index in points.indices { points[index].isPinned = false }
+    }
+
     /// Standing on the ground again: the bottom row stays put, everything else is free.
     mutating func stand() {
+        settling = 0
         for index in points.indices {
             let bottom = index / (columns + 1) == 0
             points[index].isPinned = bottom
@@ -152,6 +166,7 @@ struct JellyField {
     /// Held by the pointer at one point, given in the sprite's own unit coordinates (0…1 from the
     /// bottom-left corner). Only the nearest grid point is held; the rest of the body hangs from it.
     mutating func hold(at unit: CGPoint) {
+        settling = 0
         let wanted = CGPoint(x: min(max(unit.x, 0), 1), y: min(max(unit.y, 0), 1))
         var nearest = 0
         var best = CGFloat.greatestFiniteMagnitude
@@ -235,14 +250,19 @@ struct JellyField {
             lastWindowSpeed = nil
         }
 
-        // A body lying still with nothing pushing it stays that way: no need to work it out.
-        guard push != .zero || isActive else { return }
+        // A body lying still with nothing pushing it stays that way: no need to work it out,
+        // unless its feet are still on their way to the ground.
+        guard push != .zero || isActive || settling > 0 else { return }
 
         var remaining = whole
         while remaining > 0 {
             let dt = min(Self.step, remaining)
             remaining -= dt
             step(by: CGFloat(dt), push: push)
+        }
+        if settling > 0 {
+            settling -= whole
+            if settling <= 0 { stand() }
         }
     }
 
@@ -259,6 +279,13 @@ struct JellyField {
                 x: -point.offset.x * shape - point.velocity.x * shapeDrag + push.x,
                 y: -point.offset.y * shape - point.velocity.y * shapeDrag + push.y
             )
+            // While it is being set down, the bottom row is pulled to its place just strongly
+            // enough to arrive without overshooting.
+            if settling > 0 && index / (columns + 1) == 0 {
+                let grip = 2 * .pi * 4.5 / Self.settleTime
+                force.x -= point.offset.x * grip * grip + point.velocity.x * 2 * grip
+                force.y -= point.offset.y * grip * grip + point.velocity.y * 2 * grip
+            }
             for spring in springs[index] {
                 let other = points[spring.point]
                 // How far the other end has moved along the spring, and how fast. Only that part
