@@ -65,10 +65,10 @@ final class Belly {
     nonisolated static let kept = Date.distantFuture
 
     static let mouth = CGPoint(x: 0, y: 0.30)
-    /// Where things come to float: the first in the middle, the next to either side.
-    static let slots = [CGPoint(x: 0, y: 0.29), CGPoint(x: -0.42, y: 0.25), CGPoint(x: 0.42, y: 0.25)]
+    /// Where things come to float, clear of the face: to either side of it, then under the mouth.
+    static let slots = [CGPoint(x: 0.47, y: 0.23), CGPoint(x: -0.47, y: 0.23), CGPoint(x: 0, y: 0.13)]
     /// The size of a freshly eaten file.
-    static let size: CGFloat = 0.50
+    static let size: CGFloat = 0.38
     /// To the mouth, and from the mouth to the belly.
     static let intakeTime: TimeInterval = 0.34
     static let sinkTime: TimeInterval = 0.55
@@ -127,7 +127,8 @@ final class Belly {
         func distance(_ item: Item) -> CGFloat { hypot(point.x - item.node.position.x, point.y - item.node.position.y) }
         return items.filter { item in
             guard item.isKept, case .afloat = item.stage, !item.node.isHidden else { return false }
-            return distance(item) < item.node.size.width * 0.5
+            // Small as it is on a small pet, it has to be easy to take hold of.
+            return distance(item) < max(item.node.size.width * 0.5, 12)
         }.min { distance($0) < distance($1) }?.id
     }
 
@@ -223,7 +224,7 @@ final class Belly {
             item.offset.y += item.velocity.dy * h
         }
         // Never out through the skin.
-        let reach = item.slot == 0 ? CGPoint(x: 0.22, y: 0.07) : CGPoint(x: 0.06, y: 0.05)
+        let reach = item.slot == 2 ? CGPoint(x: 0.22, y: 0.03) : CGPoint(x: 0.05, y: 0.05)
         if abs(item.offset.x) > reach.x { item.offset.x = item.offset.x < 0 ? -reach.x : reach.x; item.velocity.dx *= -0.3 }
         if abs(item.offset.y) > reach.y { item.offset.y = item.offset.y < 0 ? -reach.y : reach.y; item.velocity.dy *= -0.3 }
     }
@@ -234,7 +235,7 @@ final class Belly {
         let node = item.node
         let bob = CGFloat(now) + item.seed
         // Shrinks as it dissolves.
-        let full = Self.size * (item.slot == 0 ? 1 : 0.8) * (1 - 0.32 * done) * place.bodyHeight
+        let full = Self.size * (item.slot == 2 ? 0.62 : 1) * (1 - 0.32 * done) * place.bodyHeight
         let slot = Self.slots[item.slot]
         let home = CGPoint(x: slot.x + item.offset.x + sin(bob * 0.6) * 0.012,
                            y: slot.y - 0.04 * done + item.offset.y + sin(bob * 0.9) * 0.014)

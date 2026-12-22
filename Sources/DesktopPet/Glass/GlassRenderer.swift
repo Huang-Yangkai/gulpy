@@ -74,6 +74,8 @@ public final class GlassRenderer {
         /// How much of its own colour shows whatever is behind it: 0 is clear glass, seen by the
         /// light passing through alone.
         public var wash: Float = 0
+        /// How much it lights up by itself where it is dark behind it. Over white this changes nothing.
+        public var glow: Float = 0.42
         /// How solid the pet is; follows the opacity setting.
         var opacity: Float = 1
         /// The glass's colour; follows the body colour.
@@ -298,6 +300,7 @@ public final class GlassRenderer {
         // in the units frame units are in.
         uniforms.lighting = SIMD4(-0.82, 0.57, 1, 317.0 / 384.0)
         uniforms.field.y = look.wash
+        uniforms.field.z = look.glow
         uniforms.optics = SIMD4(look.strength, look.opacity, 1, backdrop == nil ? 0 : 1)
         return uniforms
     }

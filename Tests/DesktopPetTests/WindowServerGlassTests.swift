@@ -14,7 +14,7 @@ final class WindowServerGlassTests: XCTestCase {
 
     @MainActor
     private func render(_ pass: WindowServerGlassView.Pass, strength: Float = 1, opacity: Float = 1,
-                        tintAmount: Float = 0, wash: Float = 0, field: CGFloat = 60) throws -> [UInt8] {
+                        tintAmount: Float = 0, wash: Float = 0, glow: Float = 0, field: CGFloat = 60) throws -> [UInt8] {
         let renderer = try XCTUnwrap(GlassRenderer(columns: 8, rows: 8), "the glass shader did not compile")
         XCTAssertTrue(renderer.canDrawForTheWindowServer, "the window server's passes did not compile")
         renderer.loadLens(from: try XCTUnwrap(CharacterStore().active), kept: 1)
@@ -29,6 +29,7 @@ final class WindowServerGlassTests: XCTestCase {
         look.opacity = opacity
         look.tintAmount = tintAmount
         look.wash = wash
+        look.glow = glow
         look.tint = SIMD3(1, 0.5, 0)
 
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
@@ -129,6 +130,22 @@ final class WindowServerGlassTests: XCTestCase {
         // Over white the two add up to that colour, no brighter than white itself.
         let held = pixel(try render(.tint, wash: 0.5), x: 192, y: 200)
         XCTAssertEqual(held.0 + light.0, 255, accuracy: 4)
+    }
+
+    /// Over the dark the glass glows in its colour; over white that changes nothing.
+    @MainActor
+    func testItGlowsOverTheDarkButLooksTheSameOverWhite() throws {
+        func overWhite(_ glow: Float) throws -> [Int] {
+            let held = try render(.tint, tintAmount: 0.55, wash: 0.42, glow: glow), light = try render(.shine, tintAmount: 0.55, wash: 0.42, glow: glow)
+            return [(192, 200), (110, 230), (270, 180)].flatMap { x, y -> [Int] in
+                let a = pixel(held, x: x, y: y), b = pixel(light, x: x, y: y)
+                return [a.0 + b.0, a.1 + b.1, a.2 + b.2]
+            }
+        }
+        for (lit, plain) in zip(try overWhite(0.42), try overWhite(0)) { XCTAssertEqual(lit, plain, accuracy: 4) }
+        let lit = pixel(try render(.shine, wash: 0.42, glow: 0.42), x: 192, y: 200), plain = pixel(try render(.shine, wash: 0.42), x: 192, y: 200)
+        XCTAssertGreaterThan(lit.0, plain.0 + 50)
+        XCTAssertLessThan(lit.2, 6, "in its own colour, not in grey")
     }
 
     // MARK: In the pet's window

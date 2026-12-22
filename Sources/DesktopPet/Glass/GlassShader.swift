@@ -28,6 +28,7 @@ enum GlassShader {
         float4 optics;          // Strength, opacity, dispersion, and whether there is a backdrop to show.
         float4 field;           // For the window server's glass: x, how many points a full step of the
                                 // displacement map moves the picture by. y: how milky the glass is.
+                                // z: how much it glows over the dark.
     };
 
     struct GlassVertex {
@@ -104,6 +105,16 @@ enum GlassShader {
         return u.field.y * (0.65 + 0.35 * p.thickness);
     }
 
+    /// The glass's own light, which makes up for what is dark behind it: as much as is added here is
+    /// held back of the light coming through, so that over white the two cancel out and nothing
+    /// changes. In a fuller colour than the glass, or it would look like grey smoke over the dark.
+    static float3 glow(LensPoint p, constant GlassUniforms &u) {
+        float grey = dot(u.tint.rgb, float3(0.299, 0.587, 0.114));
+        float3 full = saturate(grey + (u.tint.rgb - grey) * 1.5);
+        float3 light = full * (u.field.z * (0.55 + 0.45 * p.thickness) * (1.12 - 0.24 * p.height));
+        return min(light, passedThrough(p, u) * (1.0 - wash(p, u)));
+    }
+
     /// A little shade on the side of the rim away from the light, over everything else.
     static float shade(LensPoint p) {
         return 1.0 - p.band * (1.0 - p.lit) * 0.14;
@@ -136,6 +147,8 @@ enum GlassShader {
             light.b = backdrop.sample(screen, uv + drift).b;
             // On its way through, the light takes the glass's colour: more so where the glass is thick.
             colour = light * passedThrough(p, u);
+            float3 own = glow(p, u) / max(1.0 - wash(p, u), 1e-3);
+            colour += own * (1.0 - light);
         } else {
             // Nothing to show of the screen: the glass on its own.
             colour = mix(u.tint.rgb, float3(1.0), 0.25 + 0.45 * p.height * p.thickness);
@@ -178,7 +191,7 @@ enum GlassShader {
                               constant GlassUniforms &u [[buffer(1)]]) {
         LensPoint p = lensPoint(in, lensSheet, artwork, u);
         if (p.cover < 0.004) { discard_fragment(); }
-        float3 colour = mix(float3(1.0), passedThrough(p, u) * shade(p) * (1.0 - wash(p, u)), sqrt(u.optics.y));
+        float3 colour = mix(float3(1.0), (passedThrough(p, u) * (1.0 - wash(p, u)) - glow(p, u)) * shade(p), sqrt(u.optics.y));
         return float4(colour * p.cover, p.cover);
     }
 
@@ -190,7 +203,7 @@ enum GlassShader {
         LensPoint p = lensPoint(in, lensSheet, artwork, u);
         if (p.cover < 0.004) { discard_fragment(); }
         // The colour of its own stands in for what the layer below has held back for it.
-        float3 light = saturate((rimLight(p, u) + u.tint.rgb * wash(p, u)) * shade(p) * p.cover * sqrt(u.optics.y));
+        float3 light = saturate((rimLight(p, u) + u.tint.rgb * wash(p, u) + glow(p, u)) * shade(p) * p.cover * sqrt(u.optics.y));
         return float4(light, max(light.r, max(light.g, light.b)));
     }
 """#

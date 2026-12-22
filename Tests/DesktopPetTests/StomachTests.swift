@@ -394,8 +394,8 @@ final class StomachTests: XCTestCase {
         var time = 1.0
         while time < 3 { time += 1.0 / 60; belly.update(time, place: place()) }
         let inside = try XCTUnwrap(belly.position(of: id))
-        XCTAssertEqual(inside.x, 100, accuracy: 5)
-        XCTAssertEqual(inside.y, 49, accuracy: 5)
+        XCTAssertEqual(inside.x, 147, accuracy: 5)
+        XCTAssertEqual(inside.y, 43, accuracy: 5)
         let node = try XCTUnwrap(belly.root.children.first as? SKSpriteNode)
         let fresh = node.size.width
         now = start.addingTimeInterval(300)
@@ -405,6 +405,21 @@ final class StomachTests: XCTestCase {
         belly.spitOut(id)
         for _ in 0..<60 { time += 1.0 / 60; belly.update(time + 0.02, place: place()) }
         XCTAssertTrue(belly.isEmpty, "out again, and gone")
+    }
+
+    /// However many there are, its face can be seen: the mouth is at 0.31, the cheeks are 0.31 to either side.
+    @MainActor
+    func testWhatIsInTheBellyLeavesTheFaceFree() throws {
+        let belly = Belly(), ids = (0..<3).map { _ in UUID() }
+        for id in ids { belly.hold(id: id, picture: nil, eatenAt: Belly.kept, duration: 1) }
+        for step in 0..<300 {
+            belly.update(1 + Double(step) / 30, place: place())
+            for id in ids {
+                let at = try XCTUnwrap(belly.position(of: id)), half = try XCTUnwrap(belly.look(of: id)).size.width / 2
+                let box = CGRect(x: at.x - half, y: at.y - half, width: half * 2, height: half * 2)
+                XCTAssertFalse(box.intersects(CGRect(x: 88, y: 49, width: 24, height: 60)), "\(box) over the mouth or eyes")
+            }
+        }
     }
 
     @MainActor
@@ -424,11 +439,11 @@ final class StomachTests: XCTestCase {
             least = min(least, at)
             most = max(most, at)
         }
-        XCTAssertLessThan(least, 92, "left behind")
-        XCTAssertGreaterThan(most, 105, "and swings past")
-        XCTAssertGreaterThan(least, 70)
-        XCTAssertLessThan(most, 130)
-        XCTAssertEqual(try XCTUnwrap(belly.position(of: id)).x, 100, accuracy: 3, "before it comes to rest")
+        XCTAssertLessThan(least, 143.5, "left behind")
+        XCTAssertGreaterThan(most, 150, "and swings past")
+        XCTAssertGreaterThan(least, 140)
+        XCTAssertLessThan(most, 154, "the skin is at 175, and it is 38 wide")
+        XCTAssertEqual(try XCTUnwrap(belly.position(of: id)).x, 147, accuracy: 3, "before it comes to rest")
     }
 
     @MainActor

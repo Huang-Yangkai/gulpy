@@ -151,6 +151,7 @@ final class GlassTests: XCTestCase {
         var look = GlassRenderer.Look()
         look.strength = strength
         look.tintAmount = 0
+        look.glow = 0
 
         let target = try XCTUnwrap(renderer.device.makeTexture(descriptor: Self.drawable(width: width, height: height)))
         let pass = MTLRenderPassDescriptor()
