@@ -1,106 +1,226 @@
 import SwiftUI
 import AppKit
 
-/// The settings window: one page per topic.
+/// The settings window: the pet and the pages down the side, the page beside them.
 struct SettingsView: View {
     /// The pages, in order. `--settings 2` opens the one with that number.
-    enum Page: Int { case looks, behaviour, files, care, generator, general }
+    enum Page: Int, CaseIterable, Identifiable {
+        case looks, behaviour, files, care, generator, general
+
+        var id: Int { rawValue }
+
+        var title: String {
+            switch self {
+            case .looks: return "外观"
+            case .behaviour: return "行为"
+            case .files: return "吃文件"
+            case .care: return "养成"
+            case .generator: return "形象生成"
+            case .general: return "通用"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .looks: return "paintpalette.fill"
+            case .behaviour: return "figure.walk"
+            case .files: return "doc.fill"
+            case .care: return "heart.fill"
+            case .generator: return "wand.and.stars"
+            case .general: return "gearshape.fill"
+            }
+        }
+
+        var colour: Color {
+            switch self {
+            case .looks: return .purple
+            case .behaviour: return .orange
+            case .files: return .blue
+            case .care: return .pink
+            case .generator: return .teal
+            case .general: return .gray
+            }
+        }
+    }
 
     /// Owned by `AppDelegate`, which also forwards the habit engine's state into it.
     @Bindable var viewModel: SettingsViewModel
-    @State private var page: Int
+    @State private var page: Page
 
     init(viewModel: SettingsViewModel, initialPage: Int = 0) {
         self.viewModel = viewModel
-        _page = State(initialValue: initialPage)
+        _page = State(initialValue: Page(rawValue: initialPage) ?? .looks)
     }
 
     var body: some View {
-        TabView(selection: $page) {
-            tab(AppearanceTab(viewModel: viewModel), "外观", "paintpalette", .looks)
-            tab(BehaviourTab(viewModel: viewModel), "行为", "figure.walk", .behaviour)
-            tab(FilesTab(viewModel: viewModel), "吃文件", "doc", .files)
-            tab(CareTab(viewModel: viewModel), "养成", "heart", .care)
-            tab(GeneratorTab(viewModel: viewModel), "形象生成", "wand.and.stars", .generator)
-            tab(GeneralTab(viewModel: viewModel), "通用", "gearshape", .general)
+        HStack(spacing: 0) {
+            sidebar
+            Divider().ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 0) {
+                // In line with the window's buttons, where the title would be.
+                Text(page.title).font(.title2.bold()).padding(.leading, 24).padding(.top, 14)
+                content.formStyle(.grouped).scrollContentBackground(.hidden)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
+            .ignoresSafeArea(edges: .top)
         }
-        .frame(minWidth: 540, minHeight: 480)
+        .frame(minWidth: 660, minHeight: 480)
+        .onAppear { viewModel.reloadCharacters() }
     }
 
-    private func tab(_ content: some View, _ title: String, _ symbol: String, _ page: Page) -> some View {
-        content
-            .formStyle(.grouped)
-            .tabItem { Label(title, systemImage: symbol) }
-            .tag(page.rawValue)
+    @ViewBuilder private var content: some View {
+        switch page {
+        case .looks: AppearancePage(viewModel: viewModel)
+        case .behaviour: BehaviourPage(viewModel: viewModel)
+        case .files: FilesPage(viewModel: viewModel)
+        case .care: CarePage(viewModel: viewModel)
+        case .generator: GeneratorPage(viewModel: viewModel)
+        case .general: GeneralPage(viewModel: viewModel)
+        }
     }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 2) {
+                PetPortrait(character: viewModel.activeCharacter, mood: viewModel.needs.mood, colour: viewModel.preferences.bodyColor)
+                    .frame(width: 112, height: 92)
+                Text(viewModel.activeCharacter?.manifest.displayName ?? "").font(.headline)
+                Text(viewModel.needs.mood.displayName).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.top, 34)
+            .padding(.bottom, 14)
+
+            VStack(spacing: 2) {
+                ForEach(Page.allCases) { item in
+                    SidebarRow(page: item, isChosen: item == page) { page = item }
+                }
+            }
+            .padding(.horizontal, 10)
+            Spacer(minLength: 10)
+        }
+        .frame(width: 180)
+        .background(SidebarMaterial().ignoresSafeArea())
+        .ignoresSafeArea(edges: .top)
+    }
+}
+
+private struct SidebarRow: View {
+    let page: SettingsView.Page
+    let isChosen: Bool
+    let choose: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 9) {
+                IconTile(symbol: page.symbol, colour: page.colour)
+                Text(page.title)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isChosen ? AnyShapeStyle(Color.accentColor.opacity(0.28)) : AnyShapeStyle(Color.primary.opacity(isHovered ? 0.07 : 0))))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+}
+
+/// A white symbol on a small coloured tile.
+private struct IconTile: View {
+    let symbol: String
+    let colour: Color
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 22, height: 22)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(colour.gradient))
+    }
+}
+
+/// The window's own sidebar look, with what is behind the window showing faintly.
+private struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 // MARK: - Rows used on several pages
 
-/// A few words on the setting above it.
-private struct Hint: View {
-    let text: String
-    init(_ text: String) { self.text = text }
+/// A setting's name with a few words on it underneath.
+private struct Named: View {
+    let title: String
+    let note: String?
+    init(_ title: String, _ note: String? = nil) {
+        self.title = title
+        self.note = note
+    }
 
     var body: some View {
-        Text(text).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            if let note {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
-/// A slider with what it is set to beside it.
+/// A slider, between two symbols or words if they say more than a number, else with what it is set to.
 private struct SliderRow: View {
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
-    let shown: String
+    var note: String? = nil
+    var low: String? = nil
+    var high: String? = nil
+    var shown: String? = nil
 
     var body: some View {
-        LabeledContent(title) {
-            HStack {
-                Slider(value: $value, in: range)
-                Text(shown).monospacedDigit().frame(width: 60, alignment: .trailing)
+        LabeledContent {
+            HStack(spacing: 8) {
+                if let low { Text(low).font(.caption).foregroundStyle(.secondary) }
+                Slider(value: $value, in: range).labelsHidden().accessibilityLabel(title)
+                if let high { Text(high).font(.caption).foregroundStyle(.secondary) }
+                if let shown { Text(shown).monospacedDigit().foregroundStyle(.secondary).frame(width: 52, alignment: .trailing) }
             }
+            .frame(width: 250)
+        } label: {
+            Named(title, note)
         }
     }
 
     static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded())) %" }
 }
 
-/// A slider between two words, for what has no number worth showing.
-private struct ScaleRow: View {
-    let title: String
-    let low: String
-    let high: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-
-    var body: some View {
-        LabeledContent(title) {
-            HStack {
-                Text(low).foregroundStyle(.secondary)
-                Slider(value: $value, in: range)
-                Text(high).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
 // MARK: - 外观
 
-private struct AppearanceTab: View {
+private struct AppearancePage: View {
     @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
-            Section("形象") {
-                Picker("显示", selection: $viewModel.selectedCharacterID) {
-                    ForEach(viewModel.characters) { character in
-                        Text(character.manifest.displayName).tag(character.id)
+            // With only one to choose from there is nothing to choose.
+            if viewModel.characters.count > 1 {
+                Section {
+                    Picker("形象", selection: $viewModel.selectedCharacterID) {
+                        ForEach(viewModel.characters) { character in
+                            Text(character.manifest.displayName).tag(character.id)
+                        }
                     }
-                }
-                .onChange(of: viewModel.selectedCharacterID) { _, id in
-                    viewModel.selectCharacter(id)
+                    .onChange(of: viewModel.selectedCharacterID) { _, id in
+                        viewModel.selectCharacter(id)
+                    }
                 }
             }
 
@@ -112,43 +232,40 @@ private struct AppearanceTab: View {
                 }
                 .pickerStyle(.segmented)
                 SliderRow(title: "自由调节", value: $preferences.scale, range: PetPreferences.scaleRange,
-                          shown: SliderRow.percent(preferences.scale))
-                Hint("也可以直接在宠物上双指捏合，或按住 ⌥ 滚动滚轮。")
+                          note: "也可以在宠物上双指捏合", shown: SliderRow.percent(preferences.scale))
             }
 
             Section("身体") {
                 if viewModel.canRecolorBody {
-                    LabeledContent("颜色") {
-                        HStack {
-                            if preferences.bodyColorHex != nil {
-                                Button("恢复默认") { preferences.bodyColorHex = nil }.controlSize(.small)
-                            }
-                            ColorPicker("颜色", selection: $viewModel.bodyColor, supportsOpacity: false).labelsHidden()
-                        }
-                    }
+                    LabeledContent("颜色") { ColourSwatches(viewModel: viewModel) }
                 } else {
-                    Hint("这个形象的身体颜色还不能单独改。")
+                    Named("颜色", "这个形象的身体颜色还不能单独改").foregroundStyle(.secondary)
                 }
                 SliderRow(title: "不透明度", value: $preferences.opacity, range: PetPreferences.opacityRange,
                           shown: SliderRow.percent(preferences.opacity))
-                if viewModel.canRefract { glass }
             }
+
+            if viewModel.canRefract { glass }
         }
-        .onAppear { viewModel.reloadCharacters() }
     }
 
-    @ViewBuilder private var glass: some View {
+    private var glass: some View {
         @Bindable var preferences = viewModel.preferences
-        Toggle("像玻璃一样折射身后的画面", isOn: $viewModel.refraction)
-        if viewModel.refraction, WindowServerGlass.isSupported {
-            Toggle("改用屏幕录制来画玻璃", isOn: $preferences.glassUsesScreenCapture)
-            Hint("平时不需要任何权限。只有玻璃显示不正常时才需要打开这一项。")
-        }
-        if viewModel.refraction, viewModel.glassReadsTheScreen, !viewModel.screenCaptureAllowed {
-            HStack {
-                Hint("需要“屏幕录制”权限。画面只用来画宠物本身，不会保存或上传。")
-                Button("打开系统设置") { ScreenCaptureAccess.openSystemSettings() }
-                    .controlSize(.small)
+        return Section("玻璃") {
+            Toggle(isOn: $viewModel.refraction) { Named("玻璃质感", "像放大镜一样折射身后的画面") }
+            if viewModel.refraction, WindowServerGlass.isSupported {
+                Toggle(isOn: $preferences.glassUsesScreenCapture) {
+                    Named("用屏幕录制来画", "只有玻璃显示不正常时才需要打开")
+                }
+            }
+            if viewModel.refraction, viewModel.glassReadsTheScreen, !viewModel.screenCaptureAllowed {
+                LabeledContent {
+                    Button("打开系统设置") { ScreenCaptureAccess.openSystemSettings() }
+                } label: {
+                    Label { Named("需要“屏幕录制”权限", "画面只用来画宠物，不会保存或上传") } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                }
             }
         }
     }
@@ -164,27 +281,61 @@ private struct AppearanceTab: View {
     }
 }
 
+/// A few colours to pick from, the pet's own first, and a well for any other.
+private struct ColourSwatches: View {
+    @Bindable var viewModel: SettingsViewModel
+    static let colours: [(name: String, hex: String)] = [
+        ("天蓝", "#7CC4F5"), ("葡萄", "#B49CF2"), ("蜜桃", "#FFA98F"), ("草莓", "#FF94B4"), ("柠檬", "#F7DB6A"),
+    ]
+
+    var body: some View {
+        let chosen = viewModel.preferences.bodyColorHex
+        let own = viewModel.activeCharacter?.manifest.tintBaseColor ?? "#FFFFFF"
+        HStack(spacing: 9) {
+            swatch("原色", own, isChosen: chosen == nil) { viewModel.preferences.bodyColorHex = nil }
+            ForEach(Self.colours, id: \.hex) { colour in
+                swatch(colour.name, colour.hex, isChosen: chosen == colour.hex) { viewModel.preferences.bodyColorHex = colour.hex }
+            }
+            Divider().frame(height: 18)
+            ColorPicker("其他颜色", selection: $viewModel.bodyColor, supportsOpacity: false).labelsHidden().help("其他颜色")
+        }
+    }
+
+    private func swatch(_ name: String, _ hex: String, isChosen: Bool, choose: @escaping () -> Void) -> some View {
+        Button(action: choose) {
+            Circle()
+                .fill(Color(nsColor: NSColor(hex: hex) ?? .white).gradient)
+                .frame(width: 20, height: 20)
+                .padding(3)
+                .overlay(Circle().strokeBorder(isChosen ? Color.accentColor : .clear, lineWidth: 2))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+}
+
 // MARK: - 行为
 
-private struct BehaviourTab: View {
+private struct BehaviourPage: View {
     @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
             Section("走动") {
-                Toggle("在附近走动", isOn: $preferences.roamingEnabled)
+                Toggle(isOn: $preferences.roamingEnabled) { Named("在附近走动", "关掉就一直待在原地") }
                 Group {
-                    ScaleRow(title: "活跃程度", low: "安静", high: "爱动", value: $preferences.activity, range: PetPreferences.activityRange)
-                    SliderRow(title: "活动范围", value: $preferences.roamRadius, range: PetPreferences.roamRadiusRange,
-                              shown: "\(Int(preferences.roamRadius)) 点")
+                    SliderRow(title: "活跃程度", value: $preferences.activity, range: PetPreferences.activityRange, low: "安静", high: "爱动")
+                    SliderRow(title: "活动范围", value: $preferences.roamRadius, range: PetPreferences.roamRadiusRange, low: "近", high: "远")
                 }
                 .disabled(!preferences.roamingEnabled)
             }
 
             Section("作息") {
-                Toggle("跟着作息", isOn: $preferences.keepsHours)
-                Hint("傍晚会打哈欠、少走动；深夜十分钟没人理它就会打盹，碰它一下就醒。")
+                Toggle(isOn: $preferences.keepsHours) { Named("跟着作息", "傍晚打哈欠、少走动；深夜没人理就打盹，碰一下就醒") }
             }
         }
     }
@@ -192,63 +343,82 @@ private struct BehaviourTab: View {
 
 // MARK: - 吃文件
 
-private struct FilesTab: View {
+private struct FilesPage: View {
     @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
-            Section("消化完以后") {
-                Picker("文件去哪里", selection: $viewModel.digestedToFolder) {
+            Section("肚子里") {
+                if viewModel.meals.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "tray").font(.title).foregroundStyle(.tertiary)
+                        Text("肚子空空的")
+                        Text("把文件拖到宠物嘴边喂它，一次最多装 \(Stomach.capacity) 个").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                } else {
+                    ForEach(viewModel.meals) { meal in
+                        TimelineView(.periodic(from: .now, by: 1)) { row(meal, at: $0.date) }
+                    }
+                }
+            }
+
+            Section {
+                Picker("消化完去哪里", selection: $viewModel.digestedToFolder) {
                     Text("废纸篓").tag(false)
                     Text("指定文件夹").tag(true)
                 }
                 .pickerStyle(.segmented)
-                if viewModel.digestedToFolder {
-                    LabeledContent("送到") {
-                        HStack {
-                            if let folder = viewModel.digestedFolder {
-                                Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path)).resizable().frame(width: 18, height: 18)
-                                Text(FileManager.default.displayName(atPath: folder.path)).lineLimit(1).truncationMode(.middle).help(folder.path)
-                            } else {
-                                Label("文件夹找不到了", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                            }
-                            Button("更改…") { viewModel.chooseFolder() }.controlSize(.small)
-                        }
-                    }
-                    Hint("文件会被移过去。那里有同名文件时自动加编号，不会覆盖。")
-                }
-            }
-
-            Section("消化速度") {
-                Picker("一个文件要", selection: $preferences.digestionTime) {
+                if viewModel.digestedToFolder { folder }
+                Picker(selection: $preferences.digestionTime) {
                     ForEach(PetPreferences.digestionTimes, id: \.self) { Text(Self.name(for: $0)).tag($0) }
+                } label: {
+                    Named("消化一个要多久", "只影响之后吃的文件")
                 }
-                Hint("只影响之后吃的文件。")
+            } header: {
+                Text("消化")
+            } footer: {
+                Text("没消化完的文件由宠物保管，吐出来会放回原处，关掉应用也不会丢。外接磁盘上的文件例外，消化完才会离开原处。")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
 
-            Section("肚子里") {
-                if viewModel.meals.isEmpty {
-                    Hint("空空的。把文件拖到宠物身上喂它，一次最多装 \(Stomach.capacity) 个。")
-                } else {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        VStack(spacing: 10) {
-                            ForEach(viewModel.meals) { meal in row(meal, at: context.date) }
-                        }
-                    }
-                    Hint("文件由宠物保管，“吐出来”会放回原处，关掉应用也不会丢。外接磁盘上的文件例外：消化完才会离开原处。")
+    private var folder: some View {
+        LabeledContent {
+            Button("更改…") { viewModel.chooseFolder() }
+        } label: {
+            if let folder = viewModel.digestedFolder {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path)).resizable().frame(width: 26, height: 26)
+                    Named(FileManager.default.displayName(atPath: folder.path), "同名文件会自动加编号，不会覆盖").lineLimit(1)
+                }
+                .help(folder.path)
+            } else {
+                Label { Named("文件夹找不到了", "重新选一个，它才肯吃") } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
             }
         }
     }
 
     private func row(_ meal: Stomach.Meal, at now: Date) -> some View {
-        HStack {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: meal.current.path)).resizable().frame(width: 22, height: 22)
-            Text(meal.name).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            ProgressView(value: 1 - meal.remaining(at: now) / max(meal.duration, 1)).frame(width: 110)
-            Button("吐出来") { viewModel.onSpitOut?(meal.id) }.controlSize(.small)
+        let left = meal.remaining(at: now)
+        return HStack(spacing: 10) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: meal.current.path)).resizable().frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(meal.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(left < 60 ? "还剩 \(Int(left.rounded(.up))) 秒" : "还剩 \(Int((left / 60).rounded(.up))) 分钟")
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
+                Bar(value: 1 - left / max(meal.duration, 1), colour: .blue)
+            }
+            Button("吐出来") { viewModel.onSpitOut?(meal.id) }
         }
     }
 
@@ -261,26 +431,45 @@ private struct FilesTab: View {
     }
 }
 
+/// How full something is. Keeps its colour when the window is not in front, unlike the system's.
+private struct Bar: View {
+    let value: Double
+    let colour: Color
+
+    var body: some View {
+        let share = min(max(value, 0), 1)
+        GeometryReader { space in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.primary.opacity(0.1))
+                Capsule().fill(colour.gradient).frame(width: share == 0 ? 0 : max(space.size.width * share, space.size.height))
+            }
+        }
+        .frame(height: 6)
+        .animation(.easeOut(duration: 0.3), value: share)
+        .accessibilityElement()
+        .accessibilityValue(SliderRow.percent(share))
+    }
+}
+
 // MARK: - 养成
 
-private struct CareTab: View {
+private struct CarePage: View {
     @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
             Section("现在的状态") {
-                LabeledContent("情绪") { Text(viewModel.needs.mood.displayName) }
-                NeedRow(title: "饱腹", value: 1 - viewModel.needs.hunger)
-                NeedRow(title: "精力", value: viewModel.needs.energy)
-                NeedRow(title: "心情", value: viewModel.needs.happiness)
-                NeedRow(title: "健康", value: viewModel.needs.health)
-                HStack {
+                NeedRow(title: "饱腹", symbol: "fork.knife", colour: .orange, value: 1 - viewModel.needs.hunger)
+                NeedRow(title: "精力", symbol: "bolt.fill", colour: .yellow, value: viewModel.needs.energy)
+                NeedRow(title: "心情", symbol: "face.smiling.inverse", colour: .pink, value: viewModel.needs.happiness)
+                NeedRow(title: "健康", symbol: "heart.fill", colour: .green, value: viewModel.needs.health)
+                HStack(spacing: 8) {
                     ForEach(CareAction.allCases) { action in
                         Button { viewModel.care(action) } label: {
-                            Label(action.title, systemImage: action.symbol)
-                                .frame(maxWidth: .infinity)
+                            Label(action.title, systemImage: action.symbol).frame(maxWidth: .infinity)
                         }
+                        .controlSize(.large)
                     }
                 }
             }
@@ -292,8 +481,8 @@ private struct CareTab: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                Hint(viewModel.personality.summary)
-                ScaleRow(title: "饿和困来得", low: "慢", high: "快", value: $preferences.needsRate, range: PetPreferences.needsRateRange)
+                Text(viewModel.personality.summary).font(.caption).foregroundStyle(.secondary)
+                SliderRow(title: "饿和困来得", value: $preferences.needsRate, range: PetPreferences.needsRateRange, low: "慢", high: "快")
             }
         }
     }
@@ -301,36 +490,43 @@ private struct CareTab: View {
 
 private struct NeedRow: View {
     let title: String
+    let symbol: String
+    let colour: Color
     let value: Double
 
     var body: some View {
-        LabeledContent(title) {
-            ProgressView(value: min(max(value, 0), 1))
-                .tint(value < 0.3 ? .orange : .green)
-                .frame(width: 200)
+        HStack(spacing: 10) {
+            Image(systemName: symbol).foregroundStyle(colour).frame(width: 18)
+            Text(title).frame(width: 36, alignment: .leading)
+            Bar(value: value, colour: colour)
+            Text(SliderRow.percent(min(max(value, 0), 1)))
+                .monospacedDigit()
+                .foregroundStyle(value < 0.3 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .frame(width: 48, alignment: .trailing)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
 private extension Personality {
     var summary: String {
         switch self {
-        case .playful: return "活泼：饿得快、精力恢复快，要多陪它玩。"
-        case .lazy: return "慵懒：饿得慢、精力掉得慢，容易犯困。"
-        case .clingy: return "黏人：心情掉得快，最需要陪，一陪就开心。"
-        case .independent: return "独立：心情掉得慢，自己待着也没事。"
+        case .playful: return "饿得快、精力恢复快，要多陪它玩。"
+        case .lazy: return "饿得慢、精力掉得慢，容易犯困。"
+        case .clingy: return "心情掉得快，最需要陪，一陪就开心。"
+        case .independent: return "心情掉得慢，自己待着也没事。"
         }
     }
 }
 
 // MARK: - 形象生成
 
-private struct GeneratorTab: View {
+private struct GeneratorPage: View {
     @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
         Form {
-            Section("宠物资料") {
+            Section("你的宠物") {
                 TextField("名字", text: $viewModel.petName)
                 Picker("物种", selection: $viewModel.selectedSpecies) {
                     ForEach(Species.allCases) { species in
@@ -340,24 +536,27 @@ private struct GeneratorTab: View {
                 .pickerStyle(.segmented)
             }
 
-            Section("生成设置") {
+            Section("照片") {
                 Picker("卡通化模式", selection: $viewModel.cartoonizerMode) {
                     ForEach(CartoonizerMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
-
                 if viewModel.cartoonizerMode != .local {
-                    TextField("云端 API Endpoint", text: $viewModel.cloudEndpointURL)
-                        .textFieldStyle(.roundedBorder)
+                    TextField("云端 API 地址", text: $viewModel.cloudEndpointURL)
                 }
 
-                MediaPicker { url in
-                    Task {
-                        await viewModel.generatePet(from: url)
+                LabeledContent {
+                    HStack {
+                        if viewModel.isProcessing { ProgressView().controlSize(.small) }
+                        MediaPicker { url in
+                            Task { await viewModel.generatePet(from: url) }
+                        }
+                        .fixedSize()
                     }
+                } label: {
+                    Named("用照片生成", "选一张正面清晰、背景简单的")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if let image = viewModel.previewImage {
                     Image(nsImage: image)
@@ -365,8 +564,8 @@ private struct GeneratorTab: View {
                         .scaledToFit()
                         .frame(height: 120)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .frame(maxWidth: .infinity)
                 }
-
                 if !viewModel.statusMessage.isEmpty {
                     Text(viewModel.statusMessage)
                         .font(.caption)
@@ -380,7 +579,7 @@ private struct GeneratorTab: View {
 
 // MARK: - 通用
 
-private struct GeneralTab: View {
+private struct GeneralPage: View {
     @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
@@ -388,19 +587,22 @@ private struct GeneralTab: View {
         Form {
             Section("应用") {
                 Toggle("登录 Mac 时自动启动", isOn: $preferences.launchAtLogin)
-                Toggle("始终显示在最前面", isOn: $preferences.alwaysOnTop)
+                Toggle(isOn: $preferences.alwaysOnTop) { Named("始终显示在最前面", "不会被其他窗口挡住") }
             }
 
-            Section("说话") {
-                Toggle("用气泡说话", isOn: $preferences.showMessages)
-                Hint("饿了、困了、吃了东西的时候，它会在头顶上说话。")
-            }
-
-            Section("声音") {
+            Section("说话和声音") {
+                Toggle(isOn: $preferences.showMessages) { Named("用气泡说话", "饿了、困了、吃了东西时会在头顶说一句") }
                 Toggle("音效", isOn: $preferences.soundEnabled)
-                SliderRow(title: "音量", value: $preferences.soundVolume, range: 0...1,
-                          shown: SliderRow.percent(preferences.soundVolume))
-                    .disabled(!preferences.soundEnabled)
+                if preferences.soundEnabled {
+                    SliderRow(title: "音量", value: $preferences.soundVolume, range: 0...1,
+                              shown: SliderRow.percent(preferences.soundVolume))
+                }
+            }
+
+            Section {
+                LabeledContent("Gulpy") {
+                    Text("版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版")")
+                }
             }
         }
     }

@@ -84,7 +84,8 @@ final class SettingsViewModel {
     /// Whether the glass is drawn from a picture of the screen, and so needs that permission: when
     /// the user asks for it, or where the window server cannot bend the picture itself.
     var glassReadsTheScreen: Bool { preferences.glassUsesScreenCapture || !WindowServerGlass.isSupported }
-    private var activeCharacter: PetCharacter? { characters.first { $0.id == selectedCharacterID } }
+    /// The pet on screen.
+    var activeCharacter: PetCharacter? { characters.first { $0.id == selectedCharacterID } }
 
     /// The personality shown in the panel. Until the user picks one it is the pet's default,
     /// because `nil` in the preferences means "keep the pet's own nature".

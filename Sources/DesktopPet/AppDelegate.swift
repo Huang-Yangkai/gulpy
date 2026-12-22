@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             pet.hasRoomForFiles = { [weak self] in (self?.stomach.meals.count ?? 0) < Stomach.capacity }
             pet.onFilesDropped = { [weak self] files, point in self?.eat(files, at: point) ?? false }
             pet.menuProvider = { [weak self] in
-                let menu = NSMenu(title: "DesktopPet")
+                let menu = NSMenu(title: "Gulpy")
                 self?.populate(menu)
                 return menu
             }
@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             object: nil
         )
 
-        // Handy while working on the panel: `open -a DesktopPet --args --settings [page]`
+        // Handy while working on the panel: `open -a Gulpy --args --settings [page]`
         // opens it at launch, optionally on a given page (see `SettingsView.Page`).
         // And `--care feed|play|sleep|groom` does that once, shortly after launch, to see how it reacts.
         if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--care"),
@@ -502,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             // Only when the resource bundle cannot be found; the silhouette is the normal case.
             statusItem?.button?.title = "🐾"
         }
-        let menu = NSMenu(title: "DesktopPet")
+        let menu = NSMenu(title: "Gulpy")
         menu.delegate = self
         statusItem?.menu = menu
     }
@@ -600,17 +600,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     func presentSettings(page: Int = 0) {
         if settingsWindowController == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                contentRect: NSRect(x: 0, y: 0, width: 700, height: 540),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
-            window.title = "DesktopPet 设置"
+            window.title = "Gulpy 设置"
+            // The page's own title stands in its place.
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
             // The window object outlives its closing: the delegate is what lets it go.
             window.isReleasedWhenClosed = false
             window.delegate = self
             // Tall enough for the pages as they usually are; the longer ones scroll.
-            window.contentMinSize = NSSize(width: 540, height: 480)
+            window.contentMinSize = NSSize(width: 660, height: 480)
             window.center()
             window.contentView = NSHostingView(rootView: SettingsView(viewModel: settingsViewModel, initialPage: page))
             settingsWindowController = NSWindowController(window: window)
@@ -656,7 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "DesktopPet"
+        alert.messageText = "Gulpy"
         alert.informativeText = message
         alert.addButton(withTitle: "知道了")
         alert.runModal()

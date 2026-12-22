@@ -75,4 +75,18 @@ final class SettingsViewModelTests: XCTestCase {
             XCTAssertGreaterThan(action.reaction.duration, 0)
         }
     }
+
+    @MainActor
+    func testThePortraitTakesOnTheMoodAndTheColour() throws {
+        let jelly = try XCTUnwrap(CharacterStore().characters.first { $0.id == "jelly" })
+        let cache = PortraitCache()
+        func bytes(_ mood: PetState.Mood, _ colour: NSColor?) throws -> Data {
+            try XCTUnwrap(cache.picture(of: jelly, mood: mood, colour: colour)?.dataProvider?.data) as Data
+        }
+        let happy = try bytes(.happy, nil)
+        XCTAssertNotEqual(happy, try bytes(.sleepy, nil))
+        XCTAssertNotEqual(happy, try bytes(.happy, NSColor(hex: "#FF94B4")))
+        XCTAssertEqual(happy, try bytes(.happy, nil), "and back again")
+        XCTAssertLessThan(try XCTUnwrap(cache.picture(of: jelly, mood: .happy, colour: nil)).width, 400, "small")
+    }
 }

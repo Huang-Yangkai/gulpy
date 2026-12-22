@@ -24,7 +24,7 @@ public final class PetWindow: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         sharingType = .readOnly
-        title = "DesktopPet"
+        title = "Gulpy"
         self.contentView = contentView
     }
 
