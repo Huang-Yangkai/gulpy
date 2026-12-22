@@ -132,7 +132,7 @@ public final class PetPreferences {
     }
 
     // Eating files (see `Stomach`).
-    /// Whether digested files go to the folder below rather than to the Trash.
+    /// Whether files are sent to the folder below, at once, rather than digested and put in the Trash.
     public var digestedToFolder: Bool {
         didSet { if digestedToFolder != oldValue { changed(.digestedToFolder) } }
     }
@@ -140,7 +140,7 @@ public final class PetPreferences {
     public var digestedFolderPath: String? {
         didSet { if digestedFolderPath != oldValue { changed(.digestedFolderPath) } }
     }
-    /// How long a file takes to digest, in seconds: one of `digestionTimes`.
+    /// How long a file takes to digest on its way to the Trash, in seconds: one of `digestionTimes`.
     public var digestionTime: Double {
         didSet { if digestionTime != oldValue { changed(.digestionTime) } }
     }

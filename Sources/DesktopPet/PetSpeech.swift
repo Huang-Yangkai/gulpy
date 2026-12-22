@@ -79,11 +79,20 @@ final class PetSpeech {
         }
     }
 
+    /// Files have been sent to a folder, but for those of which there is no telling where they went.
+    func sent(_ files: [URL], to folder: URL, stayed: [URL]) -> String {
+        let place = Self.short(folder.lastPathComponent)
+        if let first = stayed.first {
+            return stayed.count == 1 ? "「\(Self.short(first.lastPathComponent))」送不过去，还在原来的地方" : "有 \(stayed.count) 个送不过去，还在原来的地方"
+        }
+        guard files.count == 1 else { return "嗖！\(files.count) 个都送到「\(place)」啦～" }
+        return "嗖！「\(Self.short(files[0].lastPathComponent))」送到「\(place)」啦～"
+    }
+
     func digested(_ outcome: Stomach.Outcome) -> String {
         let name = Self.short(outcome.meal.name)
         switch outcome {
-        case .digested(_, .trash): return "嗝～「\(name)」消化完了，在废纸篓里"
-        case .digested(_, .folder(let folder)): return "嗝～「\(name)」送到「\(Self.short(folder.lastPathComponent))」啦"
+        case .digested: return "嗝～「\(name)」消化完了，在废纸篓里"
         case .leftAlone: return "「\(name)」你好像还在用，还给你～"
         case .failed(let meal, let place):
             return "「\(name)」消化不了，" + (Self.isBack(meal, at: place) ? "还在原来的地方" : "给你放在桌面上了")

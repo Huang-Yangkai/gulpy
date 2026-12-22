@@ -32,10 +32,10 @@ final class SettingsViewModel {
         panel.canCreateDirectories = true
         panel.directoryURL = current
         panel.prompt = "选这个文件夹"
-        panel.message = "消化完的文件会送到这里"
+        panel.message = "喂它的文件会马上送到这里"
         return panel.runModal() == .OK ? panel.url : nil
     }
-    /// Whether digested files go to a folder. Switched on with none chosen yet, it asks for one, and
+    /// Whether files are sent to a folder. Switched on with none chosen yet, it asks for one, and
     /// stays as it was if none is given.
     var digestedToFolder: Bool {
         get { preferences.digestedToFolder }

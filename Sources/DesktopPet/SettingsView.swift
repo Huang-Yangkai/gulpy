@@ -416,40 +416,50 @@ private struct FilesPage: View {
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
-            Section("肚子里") {
-                if viewModel.meals.isEmpty {
-                    VStack(spacing: 6) {
-                        Image(systemName: "tray").font(.title).foregroundStyle(.tertiary)
-                        Text("肚子空空的")
-                        Text("把文件拖到宠物嘴边喂它，一次最多装 \(Stomach.capacity) 个").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                } else {
-                    ForEach(viewModel.meals) { meal in
-                        TimelineView(.periodic(from: .now, by: 1)) { row(meal, at: $0.date) }
-                    }
-                }
-            }
+            // Files that are sent on do not stay; there may be some left from before.
+            if !viewModel.digestedToFolder || !viewModel.meals.isEmpty { belly }
 
             Section {
-                Picker("消化完去哪里", selection: $viewModel.digestedToFolder) {
-                    Text("废纸篓").tag(false)
-                    Text("指定文件夹").tag(true)
+                Picker("喂它的文件", selection: $viewModel.digestedToFolder) {
+                    Text("删除").tag(false)
+                    Text("送到文件夹").tag(true)
                 }
                 .pickerStyle(.segmented)
-                if viewModel.digestedToFolder { folder }
-                Picker(selection: $preferences.digestionTime) {
-                    ForEach(PetPreferences.digestionTimes, id: \.self) { Text(Self.name(for: $0)).tag($0) }
-                } label: {
-                    Named("消化一个要多久", "只影响之后吃的文件")
+                if viewModel.digestedToFolder {
+                    folder
+                } else {
+                    Picker(selection: $preferences.digestionTime) {
+                        ForEach(PetPreferences.digestionTimes, id: \.self) { Text(Self.name(for: $0)).tag($0) }
+                    } label: {
+                        Named("消化一个要多久", "消化完进废纸篓。只影响之后吃的文件")
+                    }
                 }
             } header: {
-                Text("消化")
+                Text("吃下去之后")
             } footer: {
-                Text("没消化完的文件由宠物保管，吐出来会放回原处，关掉应用也不会丢。外接磁盘上的文件例外，消化完才会离开原处。")
+                Text(viewModel.digestedToFolder
+                    ? "把文件拖到它嘴边，马上就送到，一次多少个都行。"
+                    : "没消化完的文件由宠物保管，吐出来会放回原处，关掉应用也不会丢。外接磁盘上的文件例外，消化完才会离开原处。")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var belly: some View {
+        Section("肚子里") {
+            if viewModel.meals.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "tray").font(.title).foregroundStyle(.tertiary)
+                    Text("肚子空空的")
+                    Text("把文件拖到宠物嘴边喂它，一次最多装 \(Stomach.capacity) 个").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            } else {
+                ForEach(viewModel.meals) { meal in
+                    TimelineView(.periodic(from: .now, by: 1)) { row(meal, at: $0.date) }
+                }
             }
         }
     }

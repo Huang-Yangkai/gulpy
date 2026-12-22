@@ -110,22 +110,35 @@ final class SlimeRosterTests: XCTestCase {
         XCTAssertEqual(Set(alone.first.meals.map(\.id)), [a.id, b.id], "no file is forgotten")
     }
 
+    /// Dropped on one that sends files to a folder, they are there at once, however many; dropped on
+    /// one that deletes, they are digested.
     @MainActor
-    func testFilesGoWhereTheOneThatAteThemSendsThem() async throws {
+    func testFilesGoWhereTheOneThatIsGivenThemSendsThem() async throws {
         let slimes = roster(MemoryDefaults())
-        let second = try XCTUnwrap(slimes.add())
-        var places: [URL] = []
-        for (slime, name) in zip(slimes.slimes, ["一", "二"]) {
-            let place = folder.appendingPathComponent(name, isDirectory: true)
-            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
-            slime.stomach.destination = .folder(place)
-            slime.stomach.digestionTime = 0
-            places.append(place)
-        }
-        _ = try slimes.first.stomach.eat(file("a.txt")).get()
-        _ = try second.stomach.eat(file("b.txt")).get()
-        for slime in slimes.slimes { _ = await slime.stomach.digest() }
-        XCTAssertEqual(try places.map { try FileManager.default.contentsOfDirectory(atPath: $0.path) }, [["a.txt"], ["b.txt"]])
+        slimes.first.preferences.soundEnabled = false
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(), roster: slimes)
+        let second = try XCTUnwrap(delegate.addSlime()), third = try XCTUnwrap(delegate.addSlime())
+        defer { for slime in [second, third] { delegate.removeSlime(slime) } }
+        let place = folder.appendingPathComponent("归档", isDirectory: true)
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        second.preferences.digestedFolderPath = place.path
+        second.preferences.digestedToFolder = true
+
+        let files = try (1...5).map { try file("\($0).txt") }, view = try XCTUnwrap(second.pet?.spriteView)
+        XCTAssertEqual(view.onFilesOver?(files), true)
+        let start = Date()
+        XCTAssertEqual(view.onFilesDropped?(files, CGPoint(x: 50, y: 50)), true)
+        func arrived() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: place.path).sorted() }
+        while try arrived().count < 5, Date().timeIntervalSince(start) < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(try arrived(), ["1.txt", "2.txt", "3.txt", "4.txt", "5.txt"])
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1, "at once, not when it has been shown going down")
+        XCTAssertTrue(second.stomach.isEmpty)
+        while second.pet?.scene.belly.isEmpty == false, Date().timeIntervalSince(start) < 6 { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(second.pet?.scene.belly.isEmpty, true, "and nothing is left to be seen of them")
+
+        let unwanted = try file("旧.txt")
+        XCTAssertEqual(third.pet?.spriteView.onFilesDropped?([unwanted], CGPoint(x: 50, y: 50)), true)
+        XCTAssertEqual(third.stomach.meals.map(\.name), ["旧.txt"])
     }
 
     @MainActor

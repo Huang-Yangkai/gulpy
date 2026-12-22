@@ -40,7 +40,7 @@ final class StomachTests: XCTestCase {
         do { let found = await stomach.digest(at: start.addingTimeInterval(599)); XCTAssertEqual(found, []) }
         XCTAssertEqual(trashed(), [])
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-        do { let found = await stomach.digest(at: start.addingTimeInterval(600)); XCTAssertEqual(found, [.digested(meal, .trash)]) }
+        do { let found = await stomach.digest(at: start.addingTimeInterval(600)); XCTAssertEqual(found, [.digested(meal)]) }
         XCTAssertEqual(trashed(), [url])
         XCTAssertTrue(stomach.isEmpty)
     }
@@ -175,7 +175,7 @@ final class StomachTests: XCTestCase {
         let url = try file("a.txt")
         let meal = try stomach.eat(url, at: start).get()
         let found = await stomach.digest(at: start.addingTimeInterval(600))
-        XCTAssertEqual(found, [.digested(meal, .trash)])
+        XCTAssertEqual(found, [.digested(meal)])
         XCTAssertEqual(trashed().map(\.path), [url.path], "so that the Finder can put it back there")
         XCTAssertEqual(leftovers(), [])
 
@@ -196,15 +196,6 @@ final class StomachTests: XCTestCase {
         let meal = try stomach.eat(url, at: start).get()
         let failed = await stomach.digest(at: start.addingTimeInterval(600))
         XCTAssertEqual(failed, [.failed(meal, url)])
-        XCTAssertEqual(text(url), "hello")
-
-        let target = folder.appendingPathComponent("target", isDirectory: true)
-        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        stomach.destination = .folder(target)
-        let again = try stomach.eat(url, at: start).get()
-        try FileManager.default.removeItem(at: target)
-        let found = await stomach.digest(at: start.addingTimeInterval(600))
-        XCTAssertEqual(found.map(\.meal), [again])
         XCTAssertEqual(text(url), "hello")
         XCTAssertEqual(leftovers(), [])
     }
@@ -247,6 +238,16 @@ final class StomachTests: XCTestCase {
     // MARK: To a folder instead
 
     @MainActor
+    func testAFullStomachDoesNotHoldUpWhatIsOnlySent() throws {
+        let (stomach, _) = stomach()
+        for number in 0..<Stomach.capacity { _ = try stomach.eat(file("\(number).txt")).get() }
+        let url = try file("more.txt")
+        XCTAssertEqual(stomach.refusal(for: url), .full)
+        stomach.destination = .folder(FileManager.default.temporaryDirectory)
+        XCTAssertNil(stomach.refusal(for: url))
+    }
+
+    @MainActor
     func testItCanBeSentToAFolderAndNeverReplacesWhatIsThere() async throws {
         let (stomach, trashed) = stomach()
         let target = folder.appendingPathComponent("收件箱", isDirectory: true)
@@ -256,10 +257,11 @@ final class StomachTests: XCTestCase {
         stomach.destination = .folder(target)
         let one = try file("a.tar.gz", "new"), two = folder.appendingPathComponent("v1.2 图", isDirectory: true)
         try FileManager.default.createDirectory(at: two, withIntermediateDirectories: true)
-        let meals = try [one, two].map { try stomach.eat($0, at: start).get() }
-        let found = await stomach.digest(at: start.addingTimeInterval(600))
-        XCTAssertEqual(found, meals.map { .digested($0, .folder(target)) })
+        XCTAssertEqual([one, two].map { stomach.refusal(for: $0) }, [nil, nil])
+        let places = await stomach.send([one, two], to: target)
+        XCTAssertEqual(places.map { $0?.lastPathComponent }, ["a.tar 2.gz", "v1.2 图 2"])
         XCTAssertEqual(trashed(), [])
+        XCTAssertTrue(stomach.isEmpty, "nothing is kept: it is there already")
         XCTAssertFalse(FileManager.default.fileExists(atPath: one.path))
         XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("a.tar.gz"), encoding: .utf8), "old")
         XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("a.tar 2.gz"), encoding: .utf8), "new")
@@ -279,10 +281,9 @@ final class StomachTests: XCTestCase {
         XCTAssertEqual(stomach.refusal(for: outer), .alreadyThere)
         let url = try file("a.txt")
         XCTAssertNil(stomach.refusal(for: url))
-        let meal = try stomach.eat(url, at: start).get()
         try FileManager.default.removeItem(at: target)
-        let found = await stomach.digest(at: start.addingTimeInterval(600))
-        XCTAssertEqual(found, [.failed(meal, url)], "the folder has gone")
+        let places = await stomach.send([url], to: target)
+        XCTAssertEqual(places, [nil], "the folder has gone")
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "so it stays where it was")
         XCTAssertEqual(stomach.refusal(for: url), .noFolder)
     }

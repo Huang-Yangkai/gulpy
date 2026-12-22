@@ -3,8 +3,11 @@ import Foundation
 /// The files the pet has eaten and is still digesting.
 ///
 /// A file it eats is gone from where it was at once: it is kept in a folder of the pet's own until it
-/// is digested, and then goes to the Trash, or to a folder of the user's choosing. Until then the pet
-/// can be made to spit it out, which puts it back where it was. Nothing is ever deleted or replaced.
+/// is digested, and then goes to the Trash. Until then the pet can be made to spit it out, which puts
+/// it back where it was. Nothing is ever deleted or replaced.
+///
+/// Digesting is for getting rid of things, to leave time to think better of it. Files that are to go
+/// to a folder are not kept: they are sent there at once (`send`).
 ///
 /// No file is lost if the app stops, whenever that is. Each has a folder with a note saying where it
 /// came from, written before the file is moved, and moving it is a single step: it is either in the
@@ -14,7 +17,7 @@ import Foundation
 /// kept. It stays where it is until it is digested, and is then only moved if it was left alone.
 @MainActor
 final class Stomach {
-    /// Where digested files go.
+    /// Where the files it is given go.
     enum Destination: Equatable, Sendable {
         case trash
         case folder(URL)
@@ -53,7 +56,7 @@ final class Stomach {
     }
 
     enum Outcome: Equatable, Sendable {
-        case digested(Meal, Destination)
+        case digested(Meal)
         /// It was moved, replaced or worked on in the meantime, so it was left alone.
         case leftAlone(Meal)
         /// The system would not move it. It is back where it was, or else at this place.
@@ -63,7 +66,7 @@ final class Stomach {
 
         var meal: Meal {
             switch self {
-            case .digested(let meal, _), .leftAlone(let meal), .failed(let meal, _), .stuck(let meal): return meal
+            case .digested(let meal), .leftAlone(let meal), .failed(let meal, _), .stuck(let meal): return meal
             }
         }
     }
@@ -105,6 +108,8 @@ final class Stomach {
             guard Self.isFolder(folder) else { return .noFolder }
             let path = Self.canonicalPath(url), target = folder.resolvingSymlinksInPath().path
             if (path as NSString).deletingLastPathComponent == target || (target + "/").hasPrefix(path + "/") { return .alreadyThere }
+            // Only on their way through, they take up no room.
+            return nil
         }
         return meals.count >= Self.capacity ? .full : nil
     }
@@ -133,37 +138,41 @@ final class Stomach {
         return (meals.remove(at: index), place)
     }
 
-    /// Finishes with whatever is digested by now: each such file goes where digested files go just
-    /// now. The moving is done on another thread: to another disk, it means copying.
+    /// Moves files to a folder, one after the other, at once: on the same disk that is a single step.
+    /// One that cannot be moved stays where it is. Returns where each has got to, `nil` for those.
+    /// Done on another thread, as to another disk it means copying.
+    func send(_ files: [URL], to folder: URL) async -> [URL?] {
+        await Task.detached(priority: .userInitiated) {
+            files.map { try? Self.move($0, into: folder) }
+        }.value
+    }
+
+    /// Finishes with whatever is digested by now: each such file goes to the Trash. That is done on
+    /// another thread, as it can take a moment.
     func digest(at now: Date = Date()) async -> [Outcome] {
         let done = meals.filter { $0.remaining(at: now) <= 0 }
         guard !done.isEmpty else { return [] }
         meals.removeAll { meal in done.contains { $0.id == meal.id } }
-        let destination = self.destination, trash = self.trash
+        let trash = self.trash
         return await Task.detached(priority: .utility) {
-            done.map { Self.finish($0, destination: destination, trash: trash) }
+            done.map { Self.finish($0, trash: trash) }
         }.value
     }
 
-    private nonisolated static func finish(_ meal: Meal, destination: Destination, trash: (URL) throws -> Void) -> Outcome {
+    private nonisolated static func finish(_ meal: Meal, trash: (URL) throws -> Void) -> Outcome {
         guard let print = Fingerprint(of: meal.current) else { return .leftAlone(meal) }
         // One that was left where it is may have been worked on since.
         if meal.held == nil, !print.isUnchanged(since: meal.fingerprint) { return .leftAlone(meal) }
         do {
-            switch destination {
-            case .trash:
-                // From where it was, if possible, so that the Finder knows where to put it back to.
-                if let held = meal.held, (try? rename(held, to: meal.url)) != nil {
-                    tidy(meal)
-                    do { try trash(meal.url) } catch { return .failed(meal, meal.url) }
-                } else {
-                    try trash(meal.current)
-                }
-            case .folder(let folder):
-                try move(meal.current, into: folder)
+            // From where it was, if possible, so that the Finder knows where to put it back to.
+            if let held = meal.held, (try? rename(held, to: meal.url)) != nil {
+                tidy(meal)
+                do { try trash(meal.url) } catch { return .failed(meal, meal.url) }
+            } else {
+                try trash(meal.current)
             }
             tidy(meal)
-            return .digested(meal, destination)
+            return .digested(meal)
         } catch {
             guard let place = try? putBack(meal) else { return .stuck(meal) }
             return .failed(meal, place)

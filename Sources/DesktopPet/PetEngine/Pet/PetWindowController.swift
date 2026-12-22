@@ -814,8 +814,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Eats what was let go at `point` of the window: in through the mouth one after the other,
-    /// then it chews for a while.
-    func swallow(_ morsels: [Morsel], at point: CGPoint) {
+    /// then it chews for a while, unless they are only passing through.
+    func swallow(_ morsels: [Morsel], at point: CGPoint, chewing: Bool = true) {
         guard !morsels.isEmpty else { return }
         food = .none
         scene.watchesPointer = false
@@ -831,6 +831,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         }
         let time = Double(morsels.count - 1) * Belly.gap + Belly.intakeTime + 0.08
         playReaction(.eating, duration: time + 0.3)
+        guard chewing else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + time) { [weak self] in
             // Unless something else has come up, such as being picked up.
             guard let self, self.scene.visualState == .eating else { return }
@@ -846,12 +847,24 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         onSound?(.lift)
     }
 
-    /// A file is digested: nothing is left of it, and up comes a little wind, or word that it has
-    /// been `sent` on its way.
-    func finishDigesting(_ id: UUID, sent: Bool = false) {
+    /// How long it takes for as many files to have gone down.
+    static func swallowingTime(_ count: Int) -> TimeInterval {
+        Double(max(count - 1, 0)) * Belly.gap + Belly.intakeTime + Belly.sinkTime
+    }
+
+    /// Files are on their way to where they are sent: off they fly.
+    func sendOff(_ ids: [UUID]) {
+        for id in ids { scene.belly.sendOff(id) }
+        onSound?(.lift)
+        guard !scene.isCarried else { return }
+        playReaction(.happy, duration: 1.0, effect: ("paperplane.fill", NSColor(hex: "#5AB8FF")!))
+    }
+
+    /// A file is digested: nothing is left of it, and up comes a little wind.
+    func finishDigesting(_ id: UUID) {
         scene.belly.finish(id)
         guard !isRoaming, !scene.isCarried, !isPerformingActivity else { return }
-        playReaction(.happy, duration: 1.0, effect: sent ? ("paperplane.fill", NSColor(hex: "#5AB8FF")!) : ("bubble.left.fill", NSColor(hex: "#BFF3DF")!))
+        playReaction(.happy, duration: 1.0, effect: ("bubble.left.fill", NSColor(hex: "#BFF3DF")!))
     }
 
     // MARK: - Roaming

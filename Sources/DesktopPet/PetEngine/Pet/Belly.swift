@@ -25,6 +25,8 @@ final class Belly {
         case afloat
         /// On its way out through the mouth again.
         case comingUp(since: TimeInterval?)
+        /// On its way to a folder: up and off.
+        case sentOff(since: TimeInterval?)
     }
 
     private struct Item {
@@ -64,6 +66,7 @@ final class Belly {
     static let intakeTime: TimeInterval = 0.34
     static let sinkTime: TimeInterval = 0.55
     static let exitTime: TimeInterval = 0.75
+    static let sendTime: TimeInterval = 0.45
     /// Between two files dropped together.
     static let gap: TimeInterval = 0.4
 
@@ -114,6 +117,12 @@ final class Belly {
     func spitOut(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items[index].stage = .comingUp(since: nil)
+    }
+
+    /// Off to where it is sent.
+    func sendOff(_ id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].stage = .sentOff(since: nil)
     }
 
     /// Digested: nothing is left of it.
@@ -264,6 +273,16 @@ final class Belly {
                 node.alpha = out < 0.6 ? 1 : (1 - out) / 0.4
             }
             setLook(node, dissolved: dissolved, seed: item.seed, tint: tint, soak: 0.4)
+        case .sentOff(let since):
+            guard let since else { item.stage = .sentOff(since: now); return true }
+            let t = CGFloat((now - since) / Self.sendTime)
+            guard t < 1 else { return false }
+            node.zPosition = 1.5
+            node.position = place.point(Self.between(home, CGPoint(x: home.x, y: 1.5), t * t))
+            node.zRotation = tilt * (1 - t)
+            size = full * (1 - 0.65 * t)
+            node.alpha = min((1 - t) / 0.4, 1)
+            setLook(node, dissolved: 0, seed: item.seed, tint: tint, soak: 1 - t)
         }
         node.size = CGSize(width: size, height: size)
         return true

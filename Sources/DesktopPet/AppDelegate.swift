@@ -322,7 +322,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         pet.onSound = { [weak self] sound in self?.play(sound) }
         pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }
         pet.onFilesOffered = { [weak self, weak slime] files in slime.flatMap { self?.wouldEat(files, $0) } ?? false }
-        pet.hasRoomForFiles = { [weak slime] in (slime?.stomach.meals.count ?? Stomach.capacity) < Stomach.capacity }
+        pet.hasRoomForFiles = { [weak slime] in
+            slime.map { $0.preferences.digestedToFolder || $0.stomach.meals.count < Stomach.capacity } ?? false
+        }
         pet.onFilesDropped = { [weak self, weak slime] files, point in slime.flatMap { self?.eat(files, at: point, $0) } ?? false }
         pet.menuProvider = { [weak self, weak slime] in
             let menu = NSMenu(title: "Gulpy")
@@ -414,6 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     /// them (see `Stomach`).
     private func eat(_ files: [URL], at point: CGPoint, _ slime: Slime) -> Bool {
         readStomachSettings(of: slime)
+        if case .folder(let folder) = slime.stomach.destination { return send(files, to: folder, at: point, slime) }
         var meals: [Stomach.Meal] = [], refusals: [Stomach.Refusal] = []
         for file in files {
             if let refusal = refusal(for: file, slime) {
@@ -440,6 +443,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         }
         slime.refreshMeals()
         watchDigestion()
+        return true
+    }
+
+    /// Sends files to the slime's folder. They are on their way at once; that they go through the
+    /// slime is only for show.
+    private func send(_ files: [URL], to folder: URL, at point: CGPoint, _ slime: Slime) -> Bool {
+        let refusals = files.map { refusal(for: $0, slime) }
+        let sent = zip(files, refusals).filter { $0.1 == nil }.map(\.0)
+        guard !sent.isEmpty, let pet = slime.pet else { return false }
+        // However many there are, a mouthful is enough to see.
+        let shown = sent.prefix(Stomach.capacity).map { file in
+            PetWindowController.Morsel(id: UUID(), picture: Belly.square(NSWorkspace.shared.icon(forFile: file.path)),
+                                       eatenAt: Date(), duration: 3600)
+        }
+        pet.swallow(shown, at: point, chewing: false)
+        habitEngine?.feed()
+        let started = Date()
+        Task {
+            let places = await slime.stomach.send(sent, to: folder)
+            let left = PetWindowController.swallowingTime(shown.count) - Date().timeIntervalSince(started)
+            if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+            let arrived = zip(shown, places).filter { $0.1 != nil }.map(\.0.id)
+            for (morsel, place) in zip(shown, places) where place == nil { slime.pet?.spitOut(morsel.id) }
+            if !arrived.isEmpty { slime.pet?.sendOff(arrived) }
+            let stayed = zip(sent, places).filter { $0.1 == nil }.map(\.0)
+            let refused = refusals.compactMap { $0 }.first
+            slime.pet?.say(stayed.isEmpty ? refused.map(speech.refuses) ?? speech.sent(sent, to: folder, stayed: [])
+                : speech.sent(sent, to: folder, stayed: stayed))
+        }
         return true
     }
 
@@ -489,10 +521,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
     private func digest() async {
         for slime in roster.slimes {
-            readStomachSettings(of: slime)
             for outcome in await slime.stomach.digest() {
-                if case .digested(let meal, let destination) = outcome {
-                    slime.pet?.finishDigesting(meal.id, sent: destination != .trash)
+                if case .digested(let meal) = outcome {
+                    slime.pet?.finishDigesting(meal.id)
                 } else {
                     slime.pet?.spitOut(outcome.meal.id)
                 }
