@@ -69,6 +69,16 @@ final class HabitEngine {
 
     func evaluate() {
         let now = Date()
+        guard preferences.careEnabled else {
+            // Without needs it is always content. What they were is kept as it is, for when they are
+            // wanted again: the time in between does not count.
+            state.mood = .happy
+            state.activity = .idle
+            state.lastInteraction = now
+            checkHabitNotifications(at: now)
+            delegate?.habitEngine(self, didUpdate: state)
+            return
+        }
         let elapsed = now.timeIntervalSince(state.lastInteraction)
 
         let personality = self.personality
@@ -98,6 +108,7 @@ final class HabitEngine {
     }
 
     func feed() {
+        guard preferences.careEnabled else { return }
         state.hunger = max(0.0, state.hunger - personality.feedHungerReduction)
         state.lastFeed = Date()
         state.lastInteraction = Date()
@@ -105,6 +116,7 @@ final class HabitEngine {
     }
 
     func putToSleep() {
+        guard preferences.careEnabled else { return }
         state.energy = min(1.0, state.energy + personality.sleepEnergyGain)
         state.lastSleep = Date()
         state.lastInteraction = Date()
@@ -112,6 +124,7 @@ final class HabitEngine {
     }
 
     func play() {
+        guard preferences.careEnabled else { return }
         state.happiness = min(1.0, state.happiness + personality.playHappinessGain)
         state.energy = max(0.0, state.energy - 0.1)
         state.hunger = min(1.0, state.hunger + 0.05)
@@ -122,12 +135,14 @@ final class HabitEngine {
 
     /// Stroked by hand: a little happier for it, much less than for a game.
     func pet() {
+        guard preferences.careEnabled else { return }
         state.happiness = min(1.0, state.happiness + 0.04)
         state.lastInteraction = Date()
         evaluate()
     }
 
     func care() {
+        guard preferences.careEnabled else { return }
         state.health = min(1.0, state.health + 0.3)
         state.happiness = min(1.0, state.happiness + 0.1)
         state.lastCare = Date()

@@ -194,6 +194,28 @@ final class HabitEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testWithoutCareItHasNoNeedsAndTheyWaitWhereTheyWere() {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        XCTAssertTrue(preferences.careEnabled, "as it always was, until switched off")
+        preferences.careEnabled = false
+        var initial = PetState()
+        initial.hunger = 0.9
+        initial.lastInteraction = Date().addingTimeInterval(-24 * 3600)
+        let engine = HabitEngine(profile: PetProfile(name: "Mimi", personality: .independent), initialState: initial,
+                                 store: try! ProfileStore(inMemory: true), preferences: preferences)
+        engine.evaluate()
+        engine.play()
+        XCTAssertEqual(engine.currentState.mood, .happy)
+        XCTAssertEqual(engine.currentState.hunger, 0.9, "a day has gone by, and a game")
+        XCTAssertEqual(engine.currentState.energy, 1)
+
+        preferences.careEnabled = true
+        engine.evaluate()
+        XCTAssertEqual(engine.currentState.mood, .hungry)
+        XCTAssertEqual(engine.currentState.hunger, 0.9, accuracy: 0.001, "the time without does not count")
+    }
+
+    @MainActor
     func testPersonalityChosenInSettingsWins() {
         let store = try! ProfileStore(inMemory: true)
         let preferences = PetPreferences(defaults: MemoryDefaults())

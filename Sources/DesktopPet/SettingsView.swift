@@ -20,6 +20,9 @@ struct SettingsView: View {
             }
         }
 
+        /// Whether it is about one slime; the others are about all of them.
+        var isAboutOne: Bool { self == .looks || self == .files }
+
         var symbol: String {
             switch self {
             case .looks: return "paintpalette.fill"
@@ -58,7 +61,14 @@ struct SettingsView: View {
             Divider().ignoresSafeArea()
             VStack(alignment: .leading, spacing: 0) {
                 // In line with the window's buttons, where the title would be.
-                Text(page.title).font(.title2.bold()).padding(.leading, 24).padding(.top, 14)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(page.title).font(.title2.bold())
+                    if viewModel.slimes.count > 1, page != .generator, page != .general {
+                        Text(page.isAboutOne ? "只管「\(viewModel.name(of: viewModel.preferences))」" : "所有史莱姆共用")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 24).padding(.top, 14)
                 content.formStyle(.grouped).scrollContentBackground(.hidden)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -85,11 +95,14 @@ struct SettingsView: View {
             VStack(spacing: 2) {
                 PetPortrait(character: viewModel.activeCharacter, mood: viewModel.needs.mood, colour: viewModel.preferences.bodyColor)
                     .frame(width: 112, height: 92)
-                Text(viewModel.activeCharacter?.manifest.displayName ?? "").font(.headline)
-                Text(viewModel.needs.mood.displayName).font(.caption).foregroundStyle(.secondary)
+                Text(viewModel.name(of: viewModel.preferences)).font(.headline).lineLimit(1).padding(.horizontal, 10)
+                if viewModel.preferences.careEnabled {
+                    Text(viewModel.needs.mood.displayName).font(.caption).foregroundStyle(.secondary)
+                }
             }
             .padding(.top, 34)
-            .padding(.bottom, 14)
+            .padding(.bottom, 8)
+            SlimePicker(viewModel: viewModel).padding(.bottom, 12)
 
             VStack(spacing: 2) {
                 ForEach(Page.allCases) { item in
@@ -102,6 +115,41 @@ struct SettingsView: View {
         .frame(width: 180)
         .background(SidebarMaterial().ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
+    }
+}
+
+/// The slimes side by side, to choose which one the settings are about, and a way to have another.
+private struct SlimePicker: View {
+    @Bindable var viewModel: SettingsViewModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if viewModel.slimes.count > 1 {
+                ForEach(viewModel.slimes) { slime in
+                    let isChosen = slime.id == viewModel.chosen?.id, name = viewModel.name(of: slime.preferences)
+                    Button { viewModel.chosenID = slime.id } label: {
+                        PetPortrait(character: viewModel.activeCharacter, mood: .happy, colour: slime.preferences.bodyColor)
+                            .frame(width: 32, height: 28)
+                            .padding(3)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isChosen ? Color.accentColor.opacity(0.28) : .clear))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(name)
+                    .accessibilityLabel(name)
+                    .accessibilityAddTraits(isChosen ? .isSelected : [])
+                }
+            }
+            if viewModel.roster?.hasRoom == true {
+                Button { viewModel.addSlime() } label: {
+                    if viewModel.slimes.count > 1 { Image(systemName: "plus").frame(width: 14, height: 18) } else { Label("再来一只", systemImage: "plus") }
+                }
+                .controlSize(.small)
+                .help("再来一只史莱姆，最多 \(SlimeRoster.limit) 只")
+                .accessibilityLabel("再来一只史莱姆")
+            }
+        }
     }
 }
 
@@ -206,10 +254,17 @@ private struct SliderRow: View {
 
 private struct AppearancePage: View {
     @Bindable var viewModel: SettingsViewModel
+    @State private var isLettingGo = false
 
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
+            if viewModel.slimes.count > 1 {
+                Section {
+                    TextField("名字", text: Binding(get: { preferences.name ?? "" }, set: { preferences.name = $0.isEmpty ? nil : $0 }),
+                              prompt: Text(viewModel.activeCharacter?.manifest.displayName ?? ""))
+                }
+            }
             // With only one to choose from there is nothing to choose.
             if viewModel.characters.count > 1 {
                 Section {
@@ -246,12 +301,14 @@ private struct AppearancePage: View {
             }
 
             if viewModel.canRefract { glass }
+
+            if let slime = viewModel.chosen, !slime.isFirst { lettingGo(slime) }
         }
     }
 
     private var glass: some View {
         @Bindable var preferences = viewModel.preferences
-        return Section("玻璃") {
+        return Section(viewModel.slimes.count > 1 ? "玻璃（所有史莱姆共用）" : "玻璃") {
             Toggle(isOn: $viewModel.refraction) { Named("玻璃质感", "像放大镜一样折射身后的画面") }
             if viewModel.refraction, WindowServerGlass.isSupported {
                 Toggle(isOn: $preferences.glassUsesScreenCapture) {
@@ -270,6 +327,23 @@ private struct AppearancePage: View {
         }
     }
 
+    private func lettingGo(_ slime: Slime) -> some View {
+        let name = viewModel.name(of: slime.preferences)
+        return Section {
+            LabeledContent {
+                Button("送走…", role: .destructive) { isLettingGo = true }
+            } label: {
+                Named("送走「\(name)」", "肚子里的文件会先放回原处")
+            }
+            .confirmationDialog("要送走「\(name)」吗？", isPresented: $isLettingGo) {
+                Button("送走", role: .destructive) { viewModel.onRemoveSlime?(slime) }
+                Button("留下", role: .cancel) {}
+            } message: {
+                Text("它的名字、颜色和文件去处都不会保留。肚子里的文件会先放回原处。")
+            }
+        }
+    }
+
     private static func name(for scale: CGFloat) -> String {
         switch scale {
         case 0.75: return "小"
@@ -284,16 +358,13 @@ private struct AppearancePage: View {
 /// A few colours to pick from, the pet's own first, and a well for any other.
 private struct ColourSwatches: View {
     @Bindable var viewModel: SettingsViewModel
-    static let colours: [(name: String, hex: String)] = [
-        ("天蓝", "#7CC4F5"), ("葡萄", "#B49CF2"), ("蜜桃", "#FFA98F"), ("草莓", "#FF94B4"), ("柠檬", "#F7DB6A"),
-    ]
 
     var body: some View {
         let chosen = viewModel.preferences.bodyColorHex
         let own = viewModel.activeCharacter?.manifest.tintBaseColor ?? "#FFFFFF"
         HStack(spacing: 9) {
             swatch("原色", own, isChosen: chosen == nil) { viewModel.preferences.bodyColorHex = nil }
-            ForEach(Self.colours, id: \.hex) { colour in
+            ForEach(SlimeRoster.colours, id: \.hex) { colour in
                 swatch(colour.name, colour.hex, isChosen: chosen == colour.hex) { viewModel.preferences.bodyColorHex = colour.hex }
             }
             Divider().frame(height: 18)
@@ -459,31 +530,42 @@ private struct CarePage: View {
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
-            Section("现在的状态") {
-                NeedRow(title: "饱腹", symbol: "fork.knife", colour: .orange, value: 1 - viewModel.needs.hunger)
-                NeedRow(title: "精力", symbol: "bolt.fill", colour: .yellow, value: viewModel.needs.energy)
-                NeedRow(title: "心情", symbol: "face.smiling.inverse", colour: .pink, value: viewModel.needs.happiness)
-                NeedRow(title: "健康", symbol: "heart.fill", colour: .green, value: viewModel.needs.health)
-                HStack(spacing: 8) {
-                    ForEach(CareAction.allCases) { action in
-                        Button { viewModel.care(action) } label: {
-                            Label(action.title, systemImage: action.symbol).frame(maxWidth: .infinity)
-                        }
-                        .controlSize(.large)
-                    }
+            Section {
+                Toggle(isOn: $preferences.careEnabled.animation()) {
+                    Named("需要照顾", preferences.careEnabled ? "会饿、会困，要喂、要陪。关掉就只是陪着你"
+                        : "现在不会饿也不会困，一直都开心。照样能摸、能玩、能吃文件")
                 }
             }
+            if preferences.careEnabled { needs }
+        }
+    }
 
-            Section("性格") {
-                Picker("性格", selection: $viewModel.personality) {
-                    ForEach(Personality.allCases) { personality in
-                        Text(personality.displayName).tag(personality)
+    @ViewBuilder private var needs: some View {
+        @Bindable var preferences = viewModel.preferences
+        Section("现在的状态") {
+            NeedRow(title: "饱腹", symbol: "fork.knife", colour: .orange, value: 1 - viewModel.needs.hunger)
+            NeedRow(title: "精力", symbol: "bolt.fill", colour: .yellow, value: viewModel.needs.energy)
+            NeedRow(title: "心情", symbol: "face.smiling.inverse", colour: .pink, value: viewModel.needs.happiness)
+            NeedRow(title: "健康", symbol: "heart.fill", colour: .green, value: viewModel.needs.health)
+            HStack(spacing: 8) {
+                ForEach(CareAction.allCases) { action in
+                    Button { viewModel.care(action) } label: {
+                        Label(action.title, systemImage: action.symbol).frame(maxWidth: .infinity)
                     }
+                    .controlSize(.large)
                 }
-                .pickerStyle(.segmented)
-                Text(viewModel.personality.summary).font(.caption).foregroundStyle(.secondary)
-                SliderRow(title: "饿和困来得", value: $preferences.needsRate, range: PetPreferences.needsRateRange, low: "慢", high: "快")
             }
+        }
+
+        Section("性格") {
+            Picker("性格", selection: $viewModel.personality) {
+                ForEach(Personality.allCases) { personality in
+                    Text(personality.displayName).tag(personality)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(viewModel.personality.summary).font(.caption).foregroundStyle(.secondary)
+            SliderRow(title: "饿和困来得", value: $preferences.needsRate, range: PetPreferences.needsRateRange, low: "慢", high: "快")
         }
     }
 }
@@ -591,7 +673,7 @@ private struct GeneralPage: View {
             }
 
             Section("说话和声音") {
-                Toggle(isOn: $preferences.showMessages) { Named("用气泡说话", "饿了、困了、吃了东西时会在头顶说一句") }
+                Toggle(isOn: $preferences.showMessages) { Named("用气泡说话", preferences.careEnabled ? "饿了、困了、吃了东西时会在头顶说一句" : "吃了东西、被摸了会在头顶说一句") }
                 Toggle("音效", isOn: $preferences.soundEnabled)
                 if preferences.soundEnabled {
                     SliderRow(title: "音量", value: $preferences.soundVolume, range: 0...1,

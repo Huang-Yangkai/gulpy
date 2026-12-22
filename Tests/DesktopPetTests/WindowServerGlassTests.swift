@@ -14,7 +14,7 @@ final class WindowServerGlassTests: XCTestCase {
 
     @MainActor
     private func render(_ pass: WindowServerGlassView.Pass, strength: Float = 1, opacity: Float = 1,
-                        tintAmount: Float = 0, field: CGFloat = 60) throws -> [UInt8] {
+                        tintAmount: Float = 0, wash: Float = 0, field: CGFloat = 60) throws -> [UInt8] {
         let renderer = try XCTUnwrap(GlassRenderer(columns: 8, rows: 8), "the glass shader did not compile")
         XCTAssertTrue(renderer.canDrawForTheWindowServer, "the window server's passes did not compile")
         renderer.loadLens(from: try XCTUnwrap(CharacterStore().active), kept: 1)
@@ -28,6 +28,7 @@ final class WindowServerGlassTests: XCTestCase {
         look.strength = strength
         look.opacity = opacity
         look.tintAmount = tintAmount
+        look.wash = wash
         look.tint = SIMD3(1, 0.5, 0)
 
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
@@ -116,6 +117,18 @@ final class WindowServerGlassTests: XCTestCase {
         // Somewhere along the upper rim it is bright.
         let brightest = (60...130).map { pixel(shine, x: 192, y: $0).0 }.max() ?? 0
         XCTAssertGreaterThan(brightest, 60)
+    }
+
+    /// One of several slimes is told by its colour, even with nothing but black behind it.
+    @MainActor
+    func testMilkyGlassHasAColourOfItsOwn() throws {
+        let light = pixel(try render(.shine, wash: 0.5), x: 192, y: 200)
+        XCTAssertGreaterThan(light.0, 80, "orange, over black")
+        XCTAssertEqual(light.1, light.0 / 2, accuracy: 3)
+        XCTAssertLessThan(light.2, 4)
+        // Over white the two add up to that colour, no brighter than white itself.
+        let held = pixel(try render(.tint, wash: 0.5), x: 192, y: 200)
+        XCTAssertEqual(held.0 + light.0, 255, accuracy: 4)
     }
 
     // MARK: In the pet's window

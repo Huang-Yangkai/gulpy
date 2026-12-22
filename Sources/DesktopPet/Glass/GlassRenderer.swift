@@ -71,6 +71,9 @@ public final class GlassRenderer {
         public var strength: Float = 1
         /// How much of its colour the glass gives to the light passing through.
         public var tintAmount: Float = 0.55
+        /// How much of its own colour shows whatever is behind it: 0 is clear glass, seen by the
+        /// light passing through alone.
+        public var wash: Float = 0
         /// How solid the pet is; follows the opacity setting.
         var opacity: Float = 1
         /// The glass's colour; follows the body colour.
@@ -248,7 +251,7 @@ public final class GlassRenderer {
               let encoder = commands.makeRenderCommandEncoder(descriptor: target) else { return }
         var uniforms = Self.uniforms(pose: pose, look: look, sceneSize: size, window: window,
                                      backdrop: backdrop, grid: lensGrid)
-        uniforms.field = SIMD4(Float(field), 0, 0, 0)
+        uniforms.field.x = Float(field)
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(pose.grid, length: MemoryLayout<SIMD4<Float>>.stride * pose.grid.count, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<GlassUniforms>.stride, index: 1)
@@ -290,6 +293,7 @@ public final class GlassRenderer {
         // Light from the upper left, at 35°; how bright the rim; and the frame's shape, 317 by 384
         // in the units frame units are in.
         uniforms.lighting = SIMD4(-0.82, 0.57, 1, 317.0 / 384.0)
+        uniforms.field.y = look.wash
         uniforms.optics = SIMD4(look.strength, look.opacity, 1, backdrop == nil ? 0 : 1)
         return uniforms
     }

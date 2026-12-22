@@ -25,6 +25,9 @@ public extension NSColor {
 ///
 /// This is the single source of truth: the settings panel writes to it, while the pet window and
 /// the habit engine read from it and react through `observe`. Values persist in `UserDefaults`.
+///
+/// Each slime has one. Some settings are its own (`Key.isOwn`); the rest are the same for all of
+/// them, and changing one of those anywhere changes it everywhere.
 @MainActor
 @Observable
 public final class PetPreferences {
@@ -33,7 +36,15 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, digestedToFolder, digestedFolderPath, digestionTime
+             keepsHours, digestedToFolder, digestedFolderPath, digestionTime, name, careEnabled
+
+        /// Whether each slime has its own.
+        var isOwn: Bool {
+            switch self {
+            case .name, .scale, .bodyColorHex, .opacity, .digestedToFolder, .digestedFolderPath, .digestionTime: return true
+            default: return false
+            }
+        }
     }
 
     public static let scaleRange: ClosedRange<Double> = 0.5...2
@@ -43,6 +54,10 @@ public final class PetPreferences {
     /// Below a fifth the pet is too faint to see, let alone to click.
     public static let opacityRange: ClosedRange<Double> = 0.2...1
 
+    /// What the slime is called. `nil` for the name its looks come with.
+    public var name: String? {
+        didSet { if name != oldValue { changed(.name) } }
+    }
     /// How much bigger than normal the pet is drawn. Set it through `setScale`, which keeps it in range.
     /// (A `didSet` on an observable property must not assign to that property: it would call itself.)
     public var scale: Double {
@@ -71,6 +86,10 @@ public final class PetPreferences {
     /// How loud they are: 1 is full volume.
     public var soundVolume: Double {
         didSet { if soundVolume != oldValue { changed(.soundVolume) } }
+    }
+    /// Whether the pet has needs at all, and wants looking after. Off, it is company and nothing more.
+    public var careEnabled: Bool {
+        didSet { if careEnabled != oldValue { changed(.careEnabled) } }
     }
     /// How fast the pet's needs grow. 1 is normal.
     public var needsRate: Double {
@@ -130,15 +149,28 @@ public final class PetPreferences {
     private let defaults: UserDefaults
     private var observers: [UUID: (Key) -> Void] = [:]
 
-    init(defaults: UserDefaults = .standard) {
+    /// Which slime these are for; `nil` for the first, whose keys are those from when it was the only one.
+    private let slime: String?
+    /// The first slime's, for one of the others: what they share is kept there.
+    @ObservationIgnored private let main: PetPreferences?
+    @ObservationIgnored private var mainToken: UUID?
+
+    convenience init(defaults: UserDefaults = .standard) {
+        self.init(defaults: defaults, slime: nil, sharing: nil)
+    }
+
+    init(defaults: UserDefaults, slime: String?, sharing main: PetPreferences?) {
         self.defaults = defaults
+        self.slime = slime
+        self.main = main
+        func defaultsKey(_ key: Key) -> String { Self.defaultsKey(key, of: slime) }
 
         func number(_ key: Key, legacy: String? = nil) -> Double? {
-            defaults.object(forKey: Self.defaultsKey(key)) as? Double
-                ?? legacy.flatMap { defaults.object(forKey: $0) as? Double }
+            defaults.object(forKey: defaultsKey(key)) as? Double
+                ?? (slime == nil ? legacy : nil).flatMap { defaults.object(forKey: $0) as? Double }
         }
         func flag(_ key: Key, legacy: String? = nil) -> Bool? {
-            defaults.object(forKey: Self.defaultsKey(key)) as? Bool
+            defaults.object(forKey: defaultsKey(key)) as? Bool
                 ?? legacy.flatMap { defaults.object(forKey: $0) as? Bool }
         }
         // The two legacy keys are what earlier versions of this app used.
@@ -148,20 +180,70 @@ public final class PetPreferences {
         activity = Self.clamp(number(.activity) ?? 1, to: Self.activityRange)
         roamRadius = Self.clamp(number(.roamRadius) ?? 160, to: Self.roamRadiusRange)
         // "soundEnabled" used to be called "clickSound", when the poke was the only sound there was.
-        soundEnabled = flag(.soundEnabled, legacy: Self.defaultsKey(.clickSound)) ?? true
+        soundEnabled = flag(.soundEnabled, legacy: defaultsKey(.clickSound)) ?? true
         soundVolume = number(.soundVolume) ?? 0.7
+        careEnabled = flag(.careEnabled) ?? true
         needsRate = Self.clamp(number(.needsRate) ?? 1, to: Self.needsRateRange)
-        personality = (defaults.object(forKey: Self.defaultsKey(.personality)) as? String).flatMap(Personality.init(rawValue:))
+        personality = (defaults.object(forKey: defaultsKey(.personality)) as? String).flatMap(Personality.init(rawValue:))
         launchAtLogin = flag(.launchAtLogin) ?? false
-        bodyColorHex = defaults.object(forKey: Self.defaultsKey(.bodyColorHex)) as? String
+        bodyColorHex = defaults.object(forKey: defaultsKey(.bodyColorHex)) as? String
         opacity = Self.clamp(number(.opacity) ?? 1, to: Self.opacityRange)
         refractionEnabled = flag(.refractionEnabled) ?? false
         glassUsesScreenCapture = flag(.glassUsesScreenCapture) ?? false
         showMessages = flag(.showMessages) ?? true
         keepsHours = flag(.keepsHours) ?? true
         digestedToFolder = flag(.digestedToFolder) ?? false
-        digestedFolderPath = defaults.object(forKey: Self.defaultsKey(.digestedFolderPath)) as? String
+        digestedFolderPath = defaults.object(forKey: defaultsKey(.digestedFolderPath)) as? String
         digestionTime = number(.digestionTime).flatMap { Self.digestionTimes.contains($0) ? $0 : nil } ?? 600
+        name = defaults.object(forKey: defaultsKey(.name)) as? String
+        mainToken = main?.observe { [weak self] key in
+            if let self, let main = self.main { self.share(key, from: main) }
+        }
+    }
+
+    /// Takes over one of the settings that are the same for all.
+    private func share(_ key: Key, from other: PetPreferences) {
+        switch key {
+        case .alwaysOnTop: alwaysOnTop = other.alwaysOnTop
+        case .roamingEnabled: roamingEnabled = other.roamingEnabled
+        case .activity: activity = other.activity
+        case .roamRadius: roamRadius = other.roamRadius
+        case .soundEnabled: soundEnabled = other.soundEnabled
+        case .soundVolume: soundVolume = other.soundVolume
+        case .needsRate: needsRate = other.needsRate
+        case .careEnabled: careEnabled = other.careEnabled
+        case .personality: personality = other.personality
+        case .launchAtLogin: launchAtLogin = other.launchAtLogin
+        case .refractionEnabled: refractionEnabled = other.refractionEnabled
+        case .glassUsesScreenCapture: glassUsesScreenCapture = other.glassUsesScreenCapture
+        case .showMessages: showMessages = other.showMessages
+        case .keepsHours: keepsHours = other.keepsHours
+        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .digestedToFolder, .digestedFolderPath, .digestionTime: break
+        }
+    }
+
+    /// Where the slime was last put. Not a setting: nobody is told of it.
+    var savedOrigin: CGPoint? {
+        get {
+            guard let x = defaults.object(forKey: positionKey("x")) as? Double,
+                  let y = defaults.object(forKey: positionKey("y")) as? Double else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        set {
+            defaults.set(newValue.map { Double($0.x) }, forKey: positionKey("x"))
+            defaults.set(newValue.map { Double($0.y) }, forKey: positionKey("y"))
+        }
+    }
+    private func positionKey(_ axis: String) -> String {
+        slime.map { "desktoppet.slime.\($0).position." + axis } ?? "desktoppet.position." + axis
+    }
+
+    /// For a slime that is let go: nothing of its own is kept, and it no longer follows the others.
+    func forget() {
+        guard slime != nil else { return }
+        mainToken.map { main?.removeObserver($0) }
+        for key in Key.allCases where key.isOwn { defaults.removeObject(forKey: Self.defaultsKey(key, of: slime)) }
+        for axis in ["x", "y"] { defaults.removeObject(forKey: positionKey(axis)) }
     }
 
     /// Sets the size, keeping it inside `scaleRange`.
@@ -194,15 +276,26 @@ public final class PetPreferences {
         observers[token] = nil
     }
 
-    private static func defaultsKey(_ key: Key) -> String { "desktoppet.pref." + key.rawValue }
+    private static func defaultsKey(_ key: Key, of slime: String?) -> String {
+        if let slime, key.isOwn { return "desktoppet.slime.\(slime)." + key.rawValue }
+        return "desktoppet.pref." + key.rawValue
+    }
 
     private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
         min(max(value, range.lowerBound), range.upperBound)
     }
 
     private func changed(_ key: Key) {
-        let name = Self.defaultsKey(key)
+        // What is shared is kept by the first slime's, which tells the others.
+        if let main, !key.isOwn { main.share(key, from: self) } else { store(key) }
+        for handler in observers.values { handler(key) }
+    }
+
+    private func store(_ key: Key) {
+        let name = Self.defaultsKey(key, of: slime)
         switch key {
+        case .name:
+            if let own = self.name { defaults.set(own, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .scale: defaults.set(scale, forKey: name)
         case .alwaysOnTop: defaults.set(alwaysOnTop, forKey: name)
         case .roamingEnabled: defaults.set(roamingEnabled, forKey: name)
@@ -212,6 +305,7 @@ public final class PetPreferences {
         case .soundVolume: defaults.set(soundVolume, forKey: name)
         case .clickSound: break   // the old name of "soundEnabled"; only ever read, to move it over
         case .needsRate: defaults.set(needsRate, forKey: name)
+        case .careEnabled: defaults.set(careEnabled, forKey: name)
         case .personality:
             if let personality { defaults.set(personality.rawValue, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .launchAtLogin: defaults.set(launchAtLogin, forKey: name)
@@ -227,6 +321,5 @@ public final class PetPreferences {
             if let digestedFolderPath { defaults.set(digestedFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .digestionTime: defaults.set(digestionTime, forKey: name)
         }
-        for handler in observers.values { handler(key) }
     }
 }

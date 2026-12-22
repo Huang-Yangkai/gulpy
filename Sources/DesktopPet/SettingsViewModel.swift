@@ -19,15 +19,22 @@ final class SettingsViewModel {
 
     // MARK: Settings
 
-    /// Everything the user can configure. The panel binds straight to it.
-    let preferences: PetPreferences
+    /// The slimes there are, once the app has them. Without, there are only the settings.
+    var roster: SlimeRoster?
+    var slimes: [Slime] { roster?.slimes ?? [] }
+    /// The one the panel is about: what is its own is set for it alone.
+    var chosenID = Slime.firstID
+    var chosen: Slime? { roster?[chosenID] ?? roster?.first }
+    /// Everything the user can configure about it. The panel binds straight to it.
+    var preferences: PetPreferences { chosen?.preferences ?? givenPreferences }
+    private let givenPreferences: PetPreferences
     /// The pets that can be shown right now.
     private(set) var characters: [PetCharacter] = []
     var selectedCharacterID: String = ""
     /// The pet's needs, forwarded from the habit engine.
     private(set) var needs = PetState()
-    /// What is in its stomach, kept up to date by `AppDelegate`.
-    var meals: [Stomach.Meal] = []
+    /// What is in its stomach.
+    var meals: [Stomach.Meal] { chosen?.meals ?? [] }
     /// Asks the user for a folder. Tests bring their own.
     var askForFolder: (URL?) -> URL? = { current in
         let panel = NSOpenPanel()
@@ -99,6 +106,15 @@ final class SettingsViewModel {
     var onSelectCharacter: ((PetCharacter) -> Void)?
     var onCare: ((CareAction) -> Void)?
     var onSpitOut: ((UUID) -> Void)?
+    /// Has another slime come along, and returns it.
+    var onAddSlime: (() -> Slime?)?
+    var onRemoveSlime: ((Slime) -> Void)?
+
+    func addSlime() {
+        if let slime = onAddSlime?() { chosenID = slime.id }
+    }
+    /// What a slime is called: by the name of its looks until it is given one.
+    func name(of preferences: PetPreferences) -> String { preferences.name ?? activeCharacter?.manifest.displayName ?? "" }
 
     private let segmenter: LocalSegmenting
     private let cartoonizer: Cartoonizing
@@ -119,7 +135,7 @@ final class SettingsViewModel {
         self.assetBuilder = assetBuilder
         self.profileStore = profileStore ?? .shared
         self.characterStore = characterStore ?? CharacterStore()
-        self.preferences = preferences ?? .shared
+        givenPreferences = preferences ?? .shared
     }
 
     // MARK: Settings

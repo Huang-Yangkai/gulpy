@@ -44,6 +44,18 @@ final class AppDelegateTests: XCTestCase {
     }
 
     @MainActor
+    func testWithoutCareThereIsNothingToCareForInTheMenu() throws {
+        let defaults = MemoryDefaults()
+        let preferences = PetPreferences(defaults: defaults)
+        preferences.careEnabled = false
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(profileStore: try ProfileStore(inMemory: true)),
+                                   roster: SlimeRoster(preferences: preferences, defaults: defaults, stomachs: nil))
+        let menu = NSMenu()
+        delegate.populate(menu)
+        XCTAssertEqual(menu.items.map(\.title), ["设置…", "", "隐藏", "退出"])
+    }
+
+    @MainActor
     func testTheMenuIsShort() throws {
         let menu = NSMenu()
         try makeDelegate().populate(menu)

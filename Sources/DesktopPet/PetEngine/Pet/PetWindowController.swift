@@ -102,6 +102,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private var roamVelocity = CGVector.zero
     private var lastRoamUpdateTime: TimeInterval?
     private var frameRateResetTask: DispatchWorkItem?
+    private var preferencesToken: UUID?
     private var resizeSettleTask: DispatchWorkItem?
     /// The frame rate SpriteKit and the display link are running at right now.
     public private(set) var framesPerSecond = PetWindowController.activeFrameRate
@@ -130,7 +131,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         hostView.wantsLayer = true
         hostView.addSubview(spriteView)
 
-        let origin = Self.restoredOrigin(size: size)
+        let origin = Self.restoredOrigin(size: size, preferences: self.preferences)
         homeOrigin = origin
         window = PetWindow(contentView: hostView, origin: origin, size: size)
         super.init()
@@ -191,7 +192,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         displayLink.add(to: .main, forMode: .common)
         self.displayLink = displayLink
 
-        self.preferences.observe { [weak self] key in self?.preferenceChanged(key) }
+        preferencesToken = self.preferences.observe { [weak self] key in self?.preferenceChanged(key) }
         let clockTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.applyRestingState() }
         }
@@ -225,6 +226,18 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         displayLink?.isPaused = true
         backdrop?.stop()
         bubble.close()
+    }
+
+    /// Takes it off the desktop for good. Everything that would keep it going is stopped.
+    func dismiss() {
+        hide()
+        slideSettleWork?.cancel()
+        roamTimer?.invalidate()
+        clockTimer?.invalidate()
+        displayLink?.invalidate()
+        displayLink = nil
+        preferencesToken.map(preferences.removeObserver)
+        window.close()
     }
 
     // MARK: - Size
@@ -976,8 +989,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             if !preferences.showMessages { bubble.close() }
         case .keepsHours:
             applyRestingState()
-        case .digestedToFolder, .digestedFolderPath, .digestionTime,
-             .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .personality, .launchAtLogin:
+        case .name, .digestedToFolder, .digestedFolderPath, .digestionTime,
+             .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
         }
@@ -1148,8 +1161,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
 
     private func persistHomeOrigin() {
-        UserDefaults.standard.set(homeOrigin.x, forKey: "desktoppet.position.x")
-        UserDefaults.standard.set(homeOrigin.y, forKey: "desktoppet.position.y")
+        preferences.savedOrigin = homeOrigin
     }
 
     private func scheduleRoam(after delay: TimeInterval? = nil) {
@@ -1572,15 +1584,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         scene.setState(restingState)
     }
 
-    private static func restoredOrigin(size: NSSize) -> CGPoint {
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: "desktoppet.position.x") != nil,
-           defaults.object(forKey: "desktoppet.position.y") != nil {
-            return CGPoint(
-                x: defaults.double(forKey: "desktoppet.position.x"),
-                y: defaults.double(forKey: "desktoppet.position.y")
-            )
-        }
+    private static func restoredOrigin(size: NSSize, preferences: PetPreferences) -> CGPoint {
+        if let saved = preferences.savedOrigin { return saved }
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         return CGPoint(x: visible.maxX - size.width - 70, y: visible.minY + 54)
     }

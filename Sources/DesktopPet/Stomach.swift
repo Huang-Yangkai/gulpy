@@ -75,7 +75,12 @@ final class Stomach {
 
     /// Where eaten files are kept. Without it, they are left where they are.
     private let root: URL?
-    init(root: URL? = nil) { self.root = root }
+    /// Whose stomach it is, where several keep their files in the same place; `nil` for the first slime's.
+    private let owner: String?
+    init(root: URL? = nil, owner: String? = nil) {
+        self.root = root
+        self.owner = owner
+    }
 
     private(set) var meals: [Meal] = []
     var isEmpty: Bool { meals.isEmpty }
@@ -84,6 +89,11 @@ final class Stomach {
     var destination = Destination.trash
     /// Moves a file to the Trash. Tests bring their own.
     var trash: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+
+    /// Whether this very file is in here.
+    func holds(_ url: URL) -> Bool {
+        Fingerprint(of: url).map { print in meals.contains { $0.fingerprint.isSameItem(as: print) } } ?? false
+    }
 
     /// Why the pet will not eat this, or `nil` if it will.
     func refusal(for url: URL) -> Refusal? {
@@ -105,7 +115,7 @@ final class Stomach {
         var meal = Meal(id: UUID(), url: url, held: nil, eatenAt: now, duration: digestionTime, fingerprint: print)
         if let root, Self.canBeHeld(url, print) {
             do {
-                meal.held = try Self.take(meal, into: root)
+                meal.held = try Self.take(meal, into: root, owner: owner)
             } catch POSIXError.EXDEV {
                 // On another disk: it stays there.
             } catch {
@@ -167,6 +177,7 @@ final class Stomach {
         let path: String
         let eatenAt: Date
         let duration: TimeInterval
+        let owner: String?
     }
 
     private nonisolated static func canBeHeld(_ url: URL, _ print: Fingerprint) -> Bool {
@@ -177,13 +188,13 @@ final class Stomach {
     }
 
     /// Notes where the file is from, then moves it into a folder of its own in `root`.
-    private nonisolated static func take(_ meal: Meal, into root: URL) throws -> URL {
+    private nonisolated static func take(_ meal: Meal, into root: URL, owner: String?) throws -> URL {
         let own = root.appendingPathComponent(meal.id.uuidString, isDirectory: true)
         let inner = own.appendingPathComponent("file", isDirectory: true)
         let held = inner.appendingPathComponent(meal.name)
         do {
             try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
-            let note = Note(path: meal.url.path, eatenAt: meal.eatenAt, duration: meal.duration)
+            let note = Note(path: meal.url.path, eatenAt: meal.eatenAt, duration: meal.duration, owner: owner)
             try JSONEncoder().encode(note).write(to: own.appendingPathComponent("note.json"), options: .atomic)
             try rename(meal.url, to: held)
             return held
@@ -221,15 +232,17 @@ final class Stomach {
         rmdir(own.path)
     }
 
-    /// Goes on with what was in there when the app last stopped. Returns it.
+    /// Goes on with what was in there when the app last stopped. Returns it. The first slime also
+    /// takes on what belongs to none of the `others`, such as one that is no longer there.
     @discardableResult
-    func resume() -> [Meal] {
+    func resume(leaving others: Set<String> = []) -> [Meal] {
         guard let root, let folders = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return [] }
         let known = Set(meals.map(\.id))
         for own in folders {
             guard let id = UUID(uuidString: own.lastPathComponent), !known.contains(id),
                   let data = try? Data(contentsOf: own.appendingPathComponent("note.json")),
-                  let note = try? JSONDecoder().decode(Note.self, from: data) else { continue }
+                  let note = try? JSONDecoder().decode(Note.self, from: data),
+                  note.owner == owner || (owner == nil && !others.contains(note.owner ?? "")) else { continue }
             let url = URL(fileURLWithPath: note.path)
             let held = own.appendingPathComponent("file").appendingPathComponent(url.lastPathComponent)
             guard let print = Fingerprint(of: held) else {

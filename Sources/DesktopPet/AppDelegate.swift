@@ -8,31 +8,38 @@ import UniformTypeIdentifiers
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitEngineDelegate, NSWindowDelegate {
     private let characterStore = CharacterStore()
-    private let preferences = PetPreferences.shared
+    /// The first slime's, which hold what all of them share.
+    private var preferences: PetPreferences { roster.first.preferences }
     /// Behind the settings window. Made the first time it is wanted, so that starting the pet does
     /// not pay for it, unless a test brings its own.
     private let givenSettingsViewModel: SettingsViewModel?
-    private lazy var settingsViewModel = givenSettingsViewModel ?? SettingsViewModel()
-    private var petController: PetWindowController?
+    private lazy var settingsViewModel = {
+        let model = givenSettingsViewModel ?? SettingsViewModel()
+        model.roster = roster
+        return model
+    }()
+    let roster: SlimeRoster
+    /// The first slime's.
+    private var petController: PetWindowController? { roster.first.pet }
     private var settingsWindowController: NSWindowController?
     /// The settings window, while there is one.
     var settingsWindow: NSWindow? { settingsWindowController?.window }
 
-    init(settingsViewModel: SettingsViewModel? = nil) {
+    init(settingsViewModel: SettingsViewModel? = nil, roster: SlimeRoster? = nil) {
+        self.roster = roster ?? SlimeRoster(preferences: .shared, defaults: .standard, stomachs: AppPaths.stomach)
         givenSettingsViewModel = settingsViewModel
         super.init()
     }
     private var statusItem: NSStatusItem?
     private var habitEngine: HabitEngine?
     private let speech = PetSpeech()
-    private let stomach = Stomach(root: AppPaths.stomach)
     /// Asked for at launch (`--digest`), in place of the setting.
     private var digestionOverride: TimeInterval?
-    /// Looks whether anything is digested, while there is something in the stomach.
+    /// Looks whether anything is digested, while there is something in a stomach.
     private var digestionTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let character = characterStore.active else {
+        guard characterStore.active != nil else {
             showError("无法加载内置角色，请重新构建应用。")
             NSApp.terminate(nil)
             return
@@ -41,27 +48,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         // (`JellyField`), for comparing.
         PetScene.defaultUsesSlime = !ProcessInfo.processInfo.arguments.contains("--jelly")
         do {
-            let pet = try PetWindowController(character: character, preferences: preferences)
-            pet.onDoubleClick = { [weak self] in self?.care(.play) }
-            pet.onSound = { [weak self] sound in self?.play(sound) }
-            pet.onHandled = { [weak self] handling in self?.handled(handling) }
-            pet.onFilesOffered = { [weak self] files in self?.wouldEat(files) ?? false }
-            pet.hasRoomForFiles = { [weak self] in (self?.stomach.meals.count ?? 0) < Stomach.capacity }
-            pet.onFilesDropped = { [weak self] files, point in self?.eat(files, at: point) ?? false }
-            pet.menuProvider = { [weak self] in
-                let menu = NSMenu(title: "Gulpy")
-                self?.populate(menu)
-                return menu
-            }
-            petController = pet
-            pet.show()
-            // Pulls the pet back on screen if its saved position is no longer visible.
-            pet.reconcileAfterScreenChange()
+            for slime in roster.slimes { try bringUp(slime) }
+            tellApart()
             // `--at x y` puts it there for this launch, e.g. to film two side by side.
             let arguments = ProcessInfo.processInfo.arguments
             if let index = arguments.firstIndex(of: "--at"), index + 2 < arguments.count,
                let x = Double(arguments[index + 1]), let y = Double(arguments[index + 2]) {
-                pet.moveHome(to: NSPoint(x: x, y: y))
+                petController?.moveHome(to: NSPoint(x: x, y: y))
             }
         } catch {
             showError(error.localizedDescription)
@@ -187,17 +180,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
            ProcessInfo.processInfo.arguments.dropFirst(index + 1).first == "eat" {
             let files = ProcessInfo.processInfo.arguments.dropFirst(index + 2).prefix { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard let pet = self?.petController, pet.spriteView.onFilesOver?(files) == true else { return }
+                // `--which 2`: the second of the slimes.
+                let which = ProcessInfo.processInfo.arguments.firstIndex(of: "--which")
+                    .flatMap { ProcessInfo.processInfo.arguments.dropFirst($0 + 1).first.flatMap { Int($0) } } ?? 1
+                guard let self, self.roster.slimes.indices.contains(which - 1), let pet = self.roster.slimes[which - 1].pet,
+                      pet.spriteView.onFilesOver?(files) == true else { return }
                 let point = CGPoint(x: pet.window.frame.width * 0.62, y: pet.window.frame.height * 0.6)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { _ = pet.spriteView.onFilesDropped?(files, point) }
                 // `--shake`: then it is swung about, and spits the first one out again.
                 guard ProcessInfo.processInfo.arguments.contains("--shake") else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) { pet.demoCarry() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                    guard let self, let meal = self.stomach.meals.first else { return }
-                    let item = NSMenuItem()
-                    item.representedObject = meal.id
-                    self.spitOut(item)
+                    guard let meal = self.roster.first.stomach.meals.first else { return }
+                    self.letOut([meal.id])
                 }
             }
         }
@@ -272,14 +267,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
         if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--settings") {
             let page = ProcessInfo.processInfo.arguments.dropFirst(index + 1).first.flatMap { Int($0) } ?? 0
+            if let which = ProcessInfo.processInfo.arguments.firstIndex(of: "--which"),
+               let number = ProcessInfo.processInfo.arguments.dropFirst(which + 1).first.flatMap({ Int($0) }),
+               roster.slimes.indices.contains(number - 1) {
+                settingsViewModel.chosenID = roster.slimes[number - 1].id
+            }
             openSettings(page: page)
         }
     }
 
     // MARK: - Pet
 
-    /// Applies one care action to the pet and lets it react.
-    private func care(_ action: CareAction) {
+    /// Applies one care action and lets the slime react, or all of them if it is meant for none in
+    /// particular. Their needs they share.
+    private func care(_ action: CareAction, for slime: Slime? = nil) {
         guard let engine = habitEngine else { return }
         switch action {
         case .feed: engine.feed()
@@ -289,96 +290,189 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         }
         play(action == .sleep ? .sleep : .happy)
         let reaction = action.reaction
-        petController?.playReaction(reaction.state, duration: reaction.duration, effect: action.effect)
-        petController?.say(speech.thanks(for: action))
+        for pet in (slime.map { [$0] } ?? roster.slimes).compactMap(\.pet) {
+            pet.playReaction(reaction.state, duration: reaction.duration, effect: action.effect)
+        }
+        (slime ?? roster.first).pet?.say(speech.thanks(for: action))
     }
 
     /// Answers being petted or shaken: being petted does it good, being shaken leaves it dizzy.
-    private func handled(_ handling: PetWindowController.Handling) {
+    private func handled(_ handling: PetWindowController.Handling, _ slime: Slime) {
         switch handling {
         case .petted:
             habitEngine?.pet()
             play(.happy)
-            if let line = speech.petted() { petController?.say(line) }
+            if let line = speech.petted() { slime.pet?.say(line) }
         case .dizzied:
-            petController?.say(speech.dizzy())
+            slime.pet?.say(speech.dizzy())
         case .annoyed:
-            if let line = speech.annoyed() { petController?.say(line) }
+            if let line = speech.annoyed() { slime.pet?.say(line) }
         case .dozedOff:
-            if let line = speech.dozingOff() { petController?.say(line) }
+            if let line = speech.dozingOff() { slime.pet?.say(line) }
         }
+    }
+
+    // MARK: - Slimes
+
+    /// Puts a slime on the desktop.
+    private func bringUp(_ slime: Slime) throws {
+        guard let character = characterStore.active else { throw PetPackageError.missingManifest }
+        let pet = try PetWindowController(character: character, preferences: slime.preferences)
+        pet.onDoubleClick = { [weak self, weak slime] in self?.care(.play, for: slime) }
+        pet.onSound = { [weak self] sound in self?.play(sound) }
+        pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }
+        pet.onFilesOffered = { [weak self, weak slime] files in slime.flatMap { self?.wouldEat(files, $0) } ?? false }
+        pet.hasRoomForFiles = { [weak slime] in (slime?.stomach.meals.count ?? Stomach.capacity) < Stomach.capacity }
+        pet.onFilesDropped = { [weak self, weak slime] files, point in slime.flatMap { self?.eat(files, at: point, $0) } ?? false }
+        pet.menuProvider = { [weak self, weak slime] in
+            let menu = NSMenu(title: "Gulpy")
+            self?.populate(menu, for: slime)
+            return menu
+        }
+        slime.pet = pet
+        pet.show()
+        // Pulls the pet back on screen if its saved position is no longer visible.
+        pet.reconcileAfterScreenChange()
+        if let mood = habitEngine?.currentState.mood { pet.setRestingState(PetVisualState.resting(for: mood)) }
+    }
+
+    /// How much colour the glass has of its own while there are several slimes: enough to tell them
+    /// apart over a dark desktop. One by itself is clear glass.
+    static let washAmongOthers: Float = 0.42
+
+    private func tellApart() {
+        for slime in roster.slimes { slime.pet?.glassLook.wash = roster.slimes.count > 1 ? Self.washAmongOthers : 0 }
+    }
+
+    /// Has another slime come along, next to the ones there are.
+    @discardableResult
+    func addSlime() -> Slime? {
+        guard let slime = roster.add() else { return nil }
+        do {
+            try bringUp(slime)
+        } catch {
+            roster.remove(slime)
+            showError(error.localizedDescription)
+            return nil
+        }
+        tellApart()
+        // Whoever was hidden comes out as well: one alone on the desktop would look like all there are.
+        showPet()
+        if let pet = slime.pet {
+            pet.moveHome(to: Self.freeSpot(for: pet.window, among: roster.slimes.filter { $0 !== slime }.compactMap(\.pet?.window)))
+            pet.playReaction(.happy, duration: 1.2)
+            pet.say("我来啦！")
+        }
+        play(.happy)
+        return slime
+    }
+
+    /// The nearest place beside the first slime where the new one stands clear of the others.
+    private static func freeSpot(for window: PetWindow, among others: [PetWindow]) -> CGPoint {
+        guard let first = others.first, let visible = (first.screen ?? NSScreen.main)?.visibleFrame else { return window.frame.origin }
+        let ground = first.frame.minY + first.bodyInsets.bottom - window.bodyInsets.bottom
+        let step = window.frame.width - window.bodyInsets.left - window.bodyInsets.right
+        let places = (1...8).flatMap { number in [1, -1].map { first.frame.midX + step * 1.15 * CGFloat(number * $0) } }
+        let free = places.first { middle in
+            middle - step / 2 >= visible.minX && middle + step / 2 <= visible.maxX
+                && others.allSatisfy { abs($0.frame.midX - middle) >= step || abs($0.frame.midY - ground) > window.frame.height * 1.5 }
+        }
+        return CGPoint(x: (free ?? first.frame.midX) - window.frame.width / 2, y: ground)
+    }
+
+    /// Lets a slime go. What it has eaten it gives back first; if it cannot, it stays.
+    func removeSlime(_ slime: Slime) {
+        guard !slime.isFirst else { return }
+        letOut(slime.stomach.meals.map(\.id))
+        guard slime.stomach.isEmpty else {
+            showError("它肚子里还有文件放不回去，所以先不能送走。")
+            return
+        }
+        slime.pet?.dismiss()
+        slime.pet = nil
+        roster.remove(slime)
+        tellApart()
     }
 
     // MARK: - Eating files
 
-    /// Whether the pet would eat any of these. If not, it says why.
-    private func wouldEat(_ files: [URL]) -> Bool {
-        readStomachSettings()
-        let refusals = files.map { stomach.refusal(for: $0) }
+    /// Whether the slime would eat any of these. If not, it says why.
+    private func wouldEat(_ files: [URL], _ slime: Slime) -> Bool {
+        readStomachSettings(of: slime)
+        let refusals = files.map { refusal(for: $0, slime) }
         if refusals.contains(nil) { return true }
-        if let refusal = refusals.compactMap({ $0 }).first { petController?.say(speech.refuses(refusal)) }
+        if let refusal = refusals.compactMap({ $0 }).first { slime.pet?.say(speech.refuses(refusal)) }
         return false
+    }
+
+    private func refusal(for file: URL, _ slime: Slime) -> Stomach.Refusal? {
+        // One left where it is (on another disk) could otherwise be eaten twice.
+        roster.slimes.contains { $0 !== slime && $0.stomach.holds(file) } ? .alreadyEaten : slime.stomach.refusal(for: file)
     }
 
     /// Eats as many of the files as it will and has room for. Until they are digested it keeps
     /// them (see `Stomach`).
-    private func eat(_ files: [URL], at point: CGPoint) -> Bool {
-        readStomachSettings()
+    private func eat(_ files: [URL], at point: CGPoint, _ slime: Slime) -> Bool {
+        readStomachSettings(of: slime)
         var meals: [Stomach.Meal] = [], refusals: [Stomach.Refusal] = []
         for file in files {
-            switch stomach.eat(file) {
+            if let refusal = refusal(for: file, slime) {
+                refusals.append(refusal)
+                continue
+            }
+            switch slime.stomach.eat(file) {
             case .success(let meal): meals.append(meal)
             case .failure(let refusal): refusals.append(refusal)
             }
         }
-        guard !meals.isEmpty, let pet = petController else { return false }
+        guard !meals.isEmpty, let pet = slime.pet else { return false }
         pet.swallow(meals.map {
             .init(id: $0.id, picture: Belly.square(NSWorkspace.shared.icon(forFile: $0.current.path)), eatenAt: $0.eatenAt, duration: $0.duration)
         }, at: point)
-        meals.forEach(loadThumbnail)
+        meals.forEach { loadThumbnail(for: $0, slime) }
         habitEngine?.feed()
         let names = meals.map(\.name)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Double(meals.count) * Belly.gap + 0.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(meals.count) * Belly.gap + 0.5) { [weak self, weak slime] in
             guard let self else { return }
             // Something it would not touch is worth more words than being full.
             let line = refusals.first { $0 != .full }.map(self.speech.refuses) ?? self.speech.ate(names, leftOver: refusals.count)
-            self.petController?.say(line)
+            slime?.pet?.say(line)
         }
+        slime.refreshMeals()
         watchDigestion()
-        settingsViewModel.meals = stomach.meals
         return true
     }
 
-    /// What was in its stomach when the app last stopped is still there.
+    /// What was in their stomachs when the app last stopped is still there.
     private func resumeDigestion() {
-        guard let pet = petController else { return }
-        let meals = stomach.resume()
-        guard !meals.isEmpty else { return }
-        for meal in meals {
-            pet.scene.hold(id: meal.id, picture: Belly.square(NSWorkspace.shared.icon(forFile: meal.current.path)),
-                           eatenAt: meal.eatenAt, duration: meal.duration)
+        roster.resume()
+        for slime in roster.slimes {
+            for meal in slime.stomach.meals {
+                slime.pet?.scene.hold(id: meal.id, picture: Belly.square(NSWorkspace.shared.icon(forFile: meal.current.path)),
+                                      eatenAt: meal.eatenAt, duration: meal.duration)
+                loadThumbnail(for: meal, slime)
+            }
         }
-        meals.forEach(loadThumbnail)
-        settingsViewModel.meals = meals
-        watchDigestion()
+        if roster.slimes.contains(where: { !$0.stomach.isEmpty }) { watchDigestion() }
     }
 
-    private func readStomachSettings() {
-        stomach.digestionTime = digestionOverride ?? preferences.digestionTime
+    private func readStomachSettings(of slime: Slime) {
+        let preferences = slime.preferences
+        slime.stomach.digestionTime = digestionOverride ?? preferences.digestionTime
         // Without a folder there is still somewhere meant for it: it then refuses, and says why.
-        stomach.destination = preferences.digestedToFolder
+        slime.stomach.destination = preferences.digestedToFolder
             ? .folder(URL(fileURLWithPath: preferences.digestedFolderPath ?? "/dev/null")) : .trash
     }
 
     /// Shows what is in the file rather than its plain icon, where the system can.
-    private func loadThumbnail(for meal: Stomach.Meal) {
+    private func loadThumbnail(for meal: Stomach.Meal, _ slime: Slime) {
         let request = QLThumbnailGenerator.Request(fileAt: meal.current, size: CGSize(width: 96, height: 96), scale: 2,
                                                    representationTypes: .thumbnail)
         request.iconMode = true
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] thumbnail, _ in
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak slime] thumbnail, _ in
             guard let image = thumbnail?.nsImage else { return }
             Task { @MainActor in
-                if let picture = Belly.square(image) { self?.petController?.scene.belly.setPicture(picture, for: meal.id) }
+                if let picture = Belly.square(image) { slime?.pet?.scene.belly.setPicture(picture, for: meal.id) }
             }
         }
     }
@@ -394,51 +488,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     }
 
     private func digest() async {
-        readStomachSettings()
-        for outcome in await stomach.digest() {
-            if case .digested(let meal, let destination) = outcome {
-                petController?.finishDigesting(meal.id, sent: destination != .trash)
-            } else {
-                petController?.spitOut(outcome.meal.id)
+        for slime in roster.slimes {
+            readStomachSettings(of: slime)
+            for outcome in await slime.stomach.digest() {
+                if case .digested(let meal, let destination) = outcome {
+                    slime.pet?.finishDigesting(meal.id, sent: destination != .trash)
+                } else {
+                    slime.pet?.spitOut(outcome.meal.id)
+                }
+                // Let go in the meantime, it leaves the telling to the first.
+                (slime.pet ?? petController)?.say(speech.digested(outcome))
             }
-            petController?.say(speech.digested(outcome))
+            slime.refreshMeals()
         }
         endDigestionIfEmpty()
     }
 
     private func endDigestionIfEmpty() {
-        settingsViewModel.meals = stomach.meals
-        guard stomach.isEmpty else { return }
+        guard roster.slimes.allSatisfy(\.stomach.isEmpty) else { return }
         digestionTimer?.invalidate()
         digestionTimer = nil
     }
 
-    /// Spits out the file the menu item stands for, or all of them.
+    /// Spits out the files the menu item stands for.
     @objc private func spitOut(_ sender: NSMenuItem) {
-        letOut((sender.representedObject as? UUID).map { [$0] } ?? stomach.meals.map(\.id))
+        letOut(sender.representedObject as? [UUID] ?? [])
     }
 
     private func letOut(_ wanted: [UUID]) {
-        guard !wanted.isEmpty else { return }
-        let files = wanted.compactMap { stomach.spitOut($0) }
-        for file in files { petController?.spitOut(file.meal.id) }
-        petController?.say(speech.spatOut(files))
+        for slime in roster.slimes {
+            let own = slime.stomach.meals.map(\.id).filter(wanted.contains)
+            guard !own.isEmpty else { continue }
+            let files = own.compactMap { slime.stomach.spitOut($0) }
+            for file in files { slime.pet?.spitOut(file.meal.id) }
+            slime.pet?.say(speech.spatOut(files))
+            slime.refreshMeals()
+        }
         endDigestionIfEmpty()
     }
 
-    /// What is in its stomach, to be had back.
-    private func addStomach(to menu: NSMenu) {
-        func spitOutItem(_ title: String, _ meal: Stomach.Meal?) -> NSMenuItem {
+    /// What is in the stomach, to be had back.
+    private func addStomach(to menu: NSMenu, _ meals: [Stomach.Meal]) {
+        func spitOutItem(_ title: String, _ meals: [Stomach.Meal]) -> NSMenuItem {
             let option = item(title, action: #selector(spitOut(_:)))
-            option.representedObject = meal?.id
+            option.representedObject = meals.map(\.id)
             return option
         }
-        guard let first = stomach.meals.first else { return }
-        if stomach.meals.count == 1 {
-            menu.addItem(spitOutItem("吐出「\(PetSpeech.short(first.name))」", first))
+        guard let first = meals.first else { return }
+        if meals.count == 1 {
+            menu.addItem(spitOutItem("吐出「\(PetSpeech.short(first.name))」", [first]))
         } else {
-            let names = stomach.meals.map { spitOutItem(PetSpeech.short($0.name, to: 24), $0) }
-            menu.addItem(submenu("吐出来", [spitOutItem("全部", nil), .separator()] + names))
+            let names = meals.map { spitOutItem(PetSpeech.short($0.name, to: 24), [$0]) }
+            menu.addItem(submenu("吐出来", [spitOutItem("全部", meals), .separator()] + names))
         }
         menu.addItem(.separator())
     }
@@ -448,17 +549,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         PetSoundPlayer.play(sound, volume: preferences.soundVolume)
     }
 
-    @objc private func feedPet() { care(.feed) }
-    @objc private func playWithPet() { care(.play) }
-    @objc private func putPetToSleep() { care(.sleep) }
-    @objc private func groomPet() { care(.groom) }
+    /// The slime whose menu the item is in, or `nil` in the status menu.
+    private func slime(of item: NSMenuItem) -> Slime? { roster[item.representedObject as? String] }
+    @objc private func feedPet(_ sender: NSMenuItem) { care(.feed, for: slime(of: sender)) }
+    @objc private func playWithPet(_ sender: NSMenuItem) { care(.play, for: slime(of: sender)) }
+    @objc private func putPetToSleep(_ sender: NSMenuItem) { care(.sleep, for: slime(of: sender)) }
+    @objc private func groomPet(_ sender: NSMenuItem) { care(.groom, for: slime(of: sender)) }
 
-    /// Switches the pet on screen to another character.
+    /// Switches the pets on screen to another character.
     private func activate(_ id: String) {
         guard let character = characterStore.characters.first(where: { $0.id == id }) else { return }
         do {
             characterStore.select(character)
-            try petController?.apply(character: character)
+            for slime in roster.slimes { try slime.pet?.apply(character: character) }
             settingsViewModel.reloadCharacters()
         } catch {
             showError(error.localizedDescription)
@@ -466,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     }
 
     @objc private func screenParametersChanged() {
-        petController?.reconcileAfterScreenChange()
+        for slime in roster.slimes { slime.pet?.reconcileAfterScreenChange() }
     }
 
     // MARK: - Habits
@@ -481,10 +584,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     }
 
     func habitEngine(_ engine: HabitEngine, didUpdate state: PetState) {
-        petController?.setRestingState(PetVisualState.resting(for: state.mood))
+        for slime in roster.slimes { slime.pet?.setRestingState(PetVisualState.resting(for: state.mood)) }
         settingsViewModel.update(with: state)
-        // It says so when it turns hungry, sleepy or low, and again when it is alright once more.
-        if let remark = speech.remark(on: state) { petController?.say(remark) }
+        // It says so when it turns hungry, sleepy or low, and again when it is alright once more; not
+        // when it is only so because it was relieved of having needs.
+        if let remark = speech.remark(on: state), preferences.careEnabled { petController?.say(remark) }
     }
 
     func habitEngine(_ engine: HabitEngine, shouldNotifyFor habit: Habit, state: PetState) {
@@ -514,21 +618,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     }
 
     /// Only what is done to the pet itself; how it looks and behaves is in the settings.
-    func populate(_ menu: NSMenu) {
+    /// It is the menu of one slime, or of all of them.
+    func populate(_ menu: NSMenu, for slime: Slime? = nil) {
         menu.autoenablesItems = false
-        addStomach(to: menu)
-        menu.addItem(submenu("照顾", [
+        addStomach(to: menu, (slime.map { [$0] } ?? roster.slimes).flatMap(\.stomach.meals))
+        let care = submenu("照顾", [
             item("喂食", action: #selector(feedPet)), item("玩耍", action: #selector(playWithPet)),
             item("哄睡", action: #selector(putPetToSleep)), item("护理", action: #selector(groomPet)),
-        ]))
-        menu.addItem(item("设置…", action: #selector(openSettingsFromMenu), key: ","))
+        ])
+        care.submenu?.items.forEach { $0.representedObject = slime?.id }
+        if preferences.careEnabled { menu.addItem(care) }
+        let settings = item("设置…", action: #selector(openSettingsFromMenu), key: ",")
+        settings.representedObject = slime?.id
+        menu.addItem(settings)
         menu.addItem(.separator())
         let isShown = petController?.window.isVisible ?? true
         menu.addItem(item(isShown ? "隐藏" : "显示", action: isShown ? #selector(hidePet) : #selector(showPet)))
         menu.addItem(item("退出", action: #selector(terminate), key: "q"))
     }
 
-    @objc private func openSettingsFromMenu() { openSettings() }
+    @objc private func openSettingsFromMenu(_ sender: NSMenuItem) {
+        // Opened from a slime, they are about that slime.
+        if let slime = slime(of: sender) { settingsViewModel.chosenID = slime.id }
+        openSettings()
+    }
 
     private func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -553,6 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
     private func preferenceChanged(_ key: PetPreferences.Key) {
         if key == .soundEnabled { warmUpSounds() }
+        if key == .careEnabled { habitEngine?.evaluate() }
         guard key == .launchAtLogin else { return }
         do {
             if preferences.launchAtLogin {
@@ -589,6 +703,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         settingsViewModel.onCare = { [weak self] action in
             self?.care(action)
         }
+        settingsViewModel.onAddSlime = { [weak self] in self?.addSlime() }
+        settingsViewModel.onRemoveSlime = { [weak self] slime in self?.removeSlime(slime) }
     }
 
     func openSettings(page: Int = 0) {
@@ -632,7 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     /// Switches the desktop pet over to a freshly generated character.
     private func showGenerated(_ character: PetCharacter) {
         do {
-            try petController?.apply(character: character)
+            for slime in roster.slimes { try slime.pet?.apply(character: character) }
         } catch {
             showError(error.localizedDescription)
             return
@@ -644,11 +760,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     }
 
     @objc func hidePet() {
-        petController?.hide()
+        for slime in roster.slimes { slime.pet?.hide() }
     }
 
     @objc func showPet() {
-        petController?.show()
+        for slime in roster.slimes where slime.pet?.window.isVisible == false { slime.pet?.show() }
     }
 
     @objc func terminate() {
