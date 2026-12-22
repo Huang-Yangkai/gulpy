@@ -78,6 +78,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     static let pokeSpan: TimeInterval = 2.5
     /// Its speed along the ground after being thrown, in points per second; `nil` when not sliding.
     private(set) var slideSpeed: CGFloat?
+    private var slideSettleWork: DispatchWorkItem?
+    /// Where the slime's window is, to a fraction of a point (see `slimeMoved`).
+    private var slimeX: CGFloat?
     private var lastSlideTime: TimeInterval?
     /// Let go faster than this sideways, in points per second, it is thrown rather than set down.
     static let throwSpeed: CGFloat = 450
@@ -154,6 +157,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         spriteView.onPointerDownChanged = { [weak self] _ in self?.updateFrameRate() }
         scene.onVisualStateChange = { [weak self] _ in self?.updateFrameRate() }
         scene.onQuickMotion = { [weak self] duration in self?.requestActiveFrameRate(for: duration + 0.1) }
+        scene.onDrift = { [weak self] points in self?.slimeMoved(by: points) ?? 0 }
 
         let displayLink = window.displayLink(target: self, selector: #selector(displayLinkDidFire(_:)))
         displayLink.preferredFrameRateRange = Self.frameRateRange(Self.activeFrameRate)
@@ -873,7 +877,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         let dizzy = scene.wasShakenHard
         // Let go on the move, it is thrown: it slides on along the ground (see `updateSlide`).
         let thrown = scene.handVelocity.dx
-        if abs(thrown) >= Self.throwSpeed {
+        // A slime is thrown by its own physics, and moves the window as it goes (`slimeMoved`).
+        if !scene.usesSlime, abs(thrown) >= Self.throwSpeed {
             slideSpeed = min(max(thrown, -2400), 2400)
             lastSlideTime = nil
             requestActiveFrameRate(for: 2)
@@ -942,6 +947,16 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             }
         }
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// For checking what getting about looks like: strolls `distance` points to one side (towards
+    /// the roomier side of the screen) and back, as when it roams by itself.
+    public func demoRoam(distance: CGFloat = 130) {
+        guard let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
+        let way: CGFloat = window.frame.midX > visible.midX ? -1 : 1
+        cancelRoaming()
+        isPerformingActivity = true
+        startMovement(to: CGPoint(x: homeOrigin.x + way * distance, y: homeOrigin.y), returningHome: false)
     }
 
     /// For checking what being petted looks like without a mouse: a make-believe pointer strokes
@@ -1104,7 +1119,75 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             )
             : .zero
         lastRoamUpdateTime = nil
-        scene.setState(target.x < current.x ? .walkLeft : .walkRight)
+        slimeHops = 0
+        if scene.usesSlime {
+            // It hops along (`updateRoaming`), looking the way it is going.
+            scene.setState(restingState)
+            scene.look(towards: target.x < current.x ? -1 : 1)
+        } else {
+            scene.setState(target.x < current.x ? .walkLeft : .walkRight)
+        }
+    }
+
+    // MARK: - Slime
+
+    /// The slime has moved itself `points` along the ground: the window follows, as far as the
+    /// screen allows. Returns how far it went.
+    private func slimeMoved(by points: CGFloat) -> CGFloat {
+        guard let (low, high) = slimeRange else { return 0 }
+        // Kept to a fraction of a point here: the window itself only goes to whole points, and the
+        // slime moves a fraction of one in a frame as it comes to a stop.
+        let shown = window.frame.minX
+        let x = slimeX.flatMap { abs($0 - shown) < 1 ? $0 : nil } ?? shown
+        let next = min(max(x + points, min(low, x)), max(high, x))
+        slimeX = next
+        guard next != x else { return 0 }
+        window.setFrameOrigin(NSPoint(x: next, y: window.frame.minY))
+        if isRoaming {
+            roamPosition = window.frame.origin
+        } else if !scene.isCarried, !isPerformingActivity, abs(points) > 0.3 {
+            // Thrown: wherever it comes to rest is its new place.
+            homeOrigin = window.frame.origin
+            slideSettleWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.homeOrigin = self.window.frame.origin
+                self.persistHomeOrigin()
+                self.scheduleRoam(after: 2.5)
+            }
+            slideSettleWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+        }
+        return next - x
+    }
+
+    /// Where the slime's window may go along the screen (its left edge), as far as it moves itself.
+    private var slimeRange: (CGFloat, CGFloat)? {
+        guard let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return nil }
+        let low = visible.minX + 8
+        return (low, max(visible.maxX - window.frame.width - 8, low))
+    }
+
+    /// Hops taken on the present stroll, to give up on one that gets nowhere.
+    private var slimeHops = 0
+
+    /// One step of hopping towards the roaming target: another hop as soon as it has found its
+    /// feet after the last, until it is there.
+    private func updateSlimeRoaming(target: CGPoint) {
+        // A target past where it can go (by the edge of the screen) would never be reached.
+        let goal = slimeRange.map { min(max(target.x, $0.0), $0.1) } ?? target.x
+        let remaining = goal - window.frame.minX
+        let hopLength = window.frame.height * 0.2
+        let arrived = abs(remaining) < 3 || (abs(remaining) < hopLength * 0.35 && !scene.isMovingByItself)
+        if arrived || (slimeHops > 40 && !scene.isMovingByItself) {
+            slimeHops = 0
+            reachedRoamTarget(at: window.frame.origin)
+            return
+        }
+        guard !scene.isMovingByItself else { return }
+        slimeHops += 1
+        let length = min(abs(remaining), hopLength * CGFloat.random(in: 0.8...1.1))
+        scene.hop(by: remaining > 0 ? length : -length, height: Double.random(in: 0.11...0.16))
     }
 
     @objc private func displayLinkDidFire(_ displayLink: CADisplayLink) {
@@ -1244,6 +1327,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         }
         lastRoamUpdateTime = currentTime
 
+        if scene.usesSlime {
+            updateSlimeRoaming(target: target)
+            return
+        }
         let step = Self.nextRoamStep(
             origin: position,
             velocity: roamVelocity,
@@ -1254,26 +1341,28 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         roamVelocity = step.velocity
         window.setFrameOrigin(step.origin)
 
-        if step.reachedTarget {
-            isRoaming = false
-            roamTarget = nil
-            roamPosition = nil
-            roamVelocity = .zero
-            lastRoamUpdateTime = nil
-            if isReturningHome {
-                isReturningHome = false
-                completeActivityStep()
-                // Back home: it lands with a wobble.
-                scene.playWobble(intensity: 0.7)
-            } else {
-                scene.setState(restingState)
-                scene.playWobble(intensity: 0.5)
-                // It stays a moment where it got to, and sometimes looks about, before heading back.
-                let pause = Double.random(in: 0.5...1.9)
-                if pause > 1.2 { scene.lookAround(duration: pause - 0.15) }
-                scheduleActivityTimer(after: pause) { [weak self] in
-                    self?.startMovement(to: self?.homeOrigin ?? step.origin, returningHome: true)
-                }
+        if step.reachedTarget { reachedRoamTarget(at: step.origin) }
+    }
+
+    private func reachedRoamTarget(at origin: CGPoint) {
+        isRoaming = false
+        roamTarget = nil
+        roamPosition = nil
+        roamVelocity = .zero
+        lastRoamUpdateTime = nil
+        if isReturningHome {
+            isReturningHome = false
+            completeActivityStep()
+            // Back home: it lands with a wobble (a slime's own landing is wobble enough).
+            if !scene.usesSlime { scene.playWobble(intensity: 0.7) }
+        } else {
+            scene.setState(restingState)
+            if !scene.usesSlime { scene.playWobble(intensity: 0.5) }
+            // It stays a moment where it got to, and sometimes looks about, before heading back.
+            let pause = Double.random(in: 0.5...1.9)
+            if pause > 1.2 { scene.lookAround(duration: pause - 0.15) }
+            scheduleActivityTimer(after: pause) { [weak self] in
+                self?.startMovement(to: self?.homeOrigin ?? origin, returningHome: true)
             }
         }
     }

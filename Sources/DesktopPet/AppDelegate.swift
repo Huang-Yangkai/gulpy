@@ -31,6 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             NSApp.terminate(nil)
             return
         }
+        // The pet's body is a lump of slime (`SlimeBody`); `--jelly` brings back the older spring grid
+        // (`JellyField`), for comparing.
+        PetScene.defaultUsesSlime = !ProcessInfo.processInfo.arguments.contains("--jelly")
         do {
             let pet = try PetWindowController(character: character, preferences: preferences)
             pet.onDoubleClick = { [weak self] in self?.care(.play) }
@@ -45,6 +48,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             pet.show()
             // Pulls the pet back on screen if its saved position is no longer visible.
             pet.reconcileAfterScreenChange()
+            // `--at x y` puts it there for this launch, e.g. to film two side by side.
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: "--at"), index + 2 < arguments.count,
+               let x = Double(arguments[index + 1]), let y = Double(arguments[index + 2]) {
+                pet.moveHome(to: NSPoint(x: x, y: y))
+            }
         } catch {
             showError(error.localizedDescription)
             NSApp.terminate(nil)
@@ -79,6 +88,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.care(action) }
         }
 
+        // `--record <dir> [seconds]` saves what the pet's window shows, 30 times a second, with where the
+        // window is, for filming how it moves without taking pictures of the screen.
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--record"),
+           index + 1 < ProcessInfo.processInfo.arguments.count, let pet = petController {
+            let arguments = ProcessInfo.processInfo.arguments
+            let seconds = index + 2 < arguments.count ? Double(arguments[index + 2]) ?? 36 : 36
+            FrameRecorder.start(pet: pet, into: URL(fileURLWithPath: arguments[index + 1]), seconds: seconds)
+        }
         // `--demo carry` lifts the pet, slides it sideways and drops it, to see how being carried looks.
         if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--demo"),
            index + 1 < ProcessInfo.processInfo.arguments.count,
@@ -111,6 +128,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             case "yawn":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                     self?.petController?.playReaction(.yawning, duration: 1.6)
+                }
+            case "roam":
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.petController?.demoRoam() }
+            case "tour":
+                // One of everything, on a fixed timetable, so that two pets launched together can be
+                // filmed side by side doing the same things.
+                petController?.setRoamingPaused(true)
+                let steps: [(TimeInterval, @MainActor (PetWindowController) -> Void)] = [
+                    (1.5, { $0.spriteView.onPress?(CGPoint(x: $0.window.frame.width / 2, y: $0.window.frame.height * 0.4)) }),
+                    (3.5, { $0.spriteView.onPress?(CGPoint(x: $0.window.frame.width * 0.38, y: $0.window.frame.height * 0.5)) }),
+                    (5.5, { $0.demoCarry() }),
+                    (10, { $0.demoRoam() }),
+                    (19, { $0.scene.stretch() }),
+                    (22.5, { $0.playReaction(.happy, duration: 1.6) }),
+                    (25.5, { $0.scene.lookAround() }),
+                    (29, { $0.demoThrow() }),
+                ]
+                for (time, step) in steps {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + time) { [weak self] in
+                        guard let pet = self?.petController else { return }
+                        step(pet)
+                    }
                 }
             case "fidget":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.petController?.scene.stretch() }

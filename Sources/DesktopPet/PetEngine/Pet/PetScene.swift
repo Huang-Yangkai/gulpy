@@ -134,7 +134,12 @@ public final class PetScene: SKScene {
     private var motionUnit: CGFloat { size.height / PetWindow.contentSize.height }
 
     public override init(size: CGSize) {
+        usesSlime = Self.defaultUsesSlime
         super.init(size: size)
+        if usesSlime {
+            jelly = SlimeBody()
+            addChild(poseProxy)
+        }
         scaleMode = .resizeFill
         backgroundColor = .clear
         shadowAnchor.addChild(shadowSprite)
@@ -211,6 +216,8 @@ public final class PetScene: SKScene {
         guard character != nil, sheet?.texture != nil else { return }
         sprite.size = fittedFrameSize
         details.size = sprite.size
+        withSlime { $0.configure(body: CGRect(x: bodyRect.x, y: bodyRect.y, width: bodyRect.width, height: bodyRect.height),
+                                 frame: sprite.size) }
         fitFace()
         fitDetail()
         layoutShadow()
@@ -371,6 +378,7 @@ public final class PetScene: SKScene {
         guard character != nil, sheet?.texture != nil else { return }
         visualState = state
         sprite.removeAllActions()
+        poseProxy.removeAllActions()
         resetSpritePose()
         // Whatever the last look had going on its face ends with it.
         shownCell = nil
@@ -378,7 +386,9 @@ public final class PetScene: SKScene {
         scriptedGlance = nil
         // The shadow follows along: faint and small while carried, otherwise on the ground.
         shadowSprite.removeAction(forKey: "shadow")
-        if isCarried {
+        if usesSlime {
+            // The shadow follows the body's own height off the ground (`updateSlimeShadow`).
+        } else if isCarried {
             shadowSprite.setScale(0.72)
             shadowSprite.alpha = 0.5
         } else {
@@ -407,7 +417,18 @@ public final class PetScene: SKScene {
                 .moveBy(x: 0, y: -verticalMovement, duration: duration)
             ])
             exhale.timingMode = .easeInEaseOut
+            // On the drawing itself even for the slime: too slight to bend the body visibly, and
+            // the body can come to rest (and stop being worked out) while it breathes.
             sprite.run(.repeatForever(.sequence([inhale, exhale])), withKey: "breathing")
+        case .walkLeft, .walkRight where usesSlime:
+            // It gets about by hopping (`hop(by:)`): the body does the moving itself.
+            break
+        case .happy where usesSlime:
+            // Bounces for joy: little hops on the spot.
+            actor.run(.repeatForever(.sequence([
+                .run { [weak self] in self?.withSlime { $0.startHop(dx: 0, height: 0.11) } },
+                .wait(forDuration: 0.42),
+            ])), withKey: "motion")
         case .walkLeft, .walkRight:
             let cycleDuration: TimeInterval = 0.60
             let direction: CGFloat = state == .walkLeft ? -1 : 1
@@ -441,7 +462,10 @@ public final class PetScene: SKScene {
             up.timingMode = .easeOut
             let down = SKAction.moveBy(x: 0, y: -9 * motionUnit, duration: 0.14)
             down.timingMode = .easeIn
-            sprite.run(.repeatForever(.sequence([up, down])), withKey: "motion")
+            actor.run(.repeatForever(.sequence([up, down])), withKey: "motion")
+        // The moods that go on and on move the drawing as a whole, even for the slime: bending
+        // the body into them would keep it (and the glass's shape) being worked out every frame
+        // for as long as the mood lasts.
         case .confused:
             let left = SKAction.rotate(byAngle: -0.055, duration: 0.22)
             let right = SKAction.rotate(byAngle: 0.11, duration: 0.44)
@@ -489,14 +513,14 @@ public final class PetScene: SKScene {
                 .rotate(toAngle: 0.04, duration: 0.09), .rotate(toAngle: -0.03, duration: 0.08),
                 .rotate(toAngle: 0, duration: 0.06),
             ])
-            sprite.run(shake, withKey: "motion")
+            actor.run(shake, withKey: "motion")
         case .yawning:
             // Stretches up with the yawn, and sinks back once it is out.
             let up = SKAction.scaleX(to: 0.97, y: 1.05, duration: 0.6)
             up.timingMode = .easeOut
             let down = SKAction.scaleX(to: 1, y: 1, duration: 0.45)
             down.timingMode = .easeInEaseOut
-            sprite.run(.sequence([up, .wait(forDuration: 0.5), down]), withKey: "motion")
+            actor.run(.sequence([up, .wait(forDuration: 0.5), down]), withKey: "motion")
         default:
             break
         }
@@ -546,7 +570,30 @@ public final class PetScene: SKScene {
 
     /// The soft body that makes the pet wobble (see `JellyField`): a grid of springs drawn as a
     /// warp over the body and, with the same warp, over the face, so that the two stay together.
-    var jelly = JellyField()
+    var jelly: any SoftBody = JellyField()
+    /// Whether new scenes get the slime body (`SlimeBody`) instead of the jelly: set once, at launch.
+    public static var defaultUsesSlime = false
+    /// Whether this pet is a lump of slime (`SlimeBody`): it then gets about by hopping, is carried
+    /// and thrown by its own physics, and its moods move it through its muscles instead of turning
+    /// and scaling the drawing.
+    public let usesSlime: Bool
+    /// What the moods' movements are played on. For the jelly that is the drawing itself. For the
+    /// slime it is this node, which is never drawn: each frame its scale and turning are handed to
+    /// the body as muscles (`slimeMuscle`), so that the body bends into them rather than being
+    /// turned and scaled as a stiff picture.
+    private let poseProxy = SKNode()
+    private var actor: SKNode { usesSlime ? poseProxy : sprite }
+    /// Called when the slime has moved itself along the ground by this many points; returns how
+    /// far the window could follow (less at the edge of the screen).
+    public var onDrift: ((CGFloat) -> CGFloat)?
+    private var landedAfterCarry: (() -> Void)?
+
+    /// Does something to the slime body; nothing for the jelly.
+    /// In place: taking it out of `jelly` and putting it back would copy all its particles.
+    private func withSlime(_ change: (inout SlimeBody) -> Void) {
+        _ = jelly.withSlime(change)
+    }
+    private var slime: SlimeBody? { jelly as? SlimeBody }
     private var lastJellyUpdate: TimeInterval?
     private var lastJellyWindowOrigin: CGPoint?
     /// Whether the pointer is holding the pet up right now.
@@ -595,6 +642,12 @@ public final class PetScene: SKScene {
         jelly.hold(at: unitPoint(forWindow: windowPoint) ?? CGPoint(x: 0.5, y: 0.6))
         sprite.removeAction(forKey: "breathing")
         if visualState == .sleepy { sprite.removeAction(forKey: "motion") }
+        landedAfterCarry = nil
+        if usesSlime {
+            // Lifted, it hangs from the hand by itself.
+            onQuickMotion?(0.5)
+            return
+        }
 
         let floor = spriteBottomPadding
         let start = sprite.position.y - floor
@@ -633,6 +686,17 @@ public final class PetScene: SKScene {
     public func endCarry(landed: (() -> Void)? = nil) {
         guard isCarried else { return }
         isCarried = false
+        if usesSlime {
+            // It falls by itself, and carries on with the hand's movement: thrown, it flies and
+            // slides along. A hand moving up only tosses it a little: the window does not follow.
+            let height = max(bodyHeight, 1)
+            let thrown = SIMD2(min(max(Double(handVelocity.dx / height) * Self.throwShare, -10), 10),
+                               min(max(Double(handVelocity.dy / height) * Self.throwShare, -4), 2))
+            withSlime { $0.release(velocity: thrown) }
+            landedAfterCarry = landed
+            onQuickMotion?(2.5)
+            return
+        }
         sprite.removeAction(forKey: "carry")
         shadowSprite.removeAction(forKey: "shadow")
 
@@ -666,6 +730,63 @@ public final class PetScene: SKScene {
         onQuickMotion?(fallTime + 1.4)
     }
 
+    /// How much of the hand's speed a thrown slime keeps: a hand flicks faster than it means to throw.
+    static let throwShare: Double = 0.55
+
+    /// Hops `points` along the ground (0 on the spot), `height` body heights high. Returns whether
+    /// it could: not while held, in the air, or just landed.
+    @discardableResult
+    public func hop(by points: CGFloat, height: Double = 0.14) -> Bool {
+        guard let slime, slime.canHop, bodyHeight > 0 else { return false }
+        withSlime { $0.startHop(dx: Double(points / bodyHeight), height: height) }
+        onQuickMotion?(1.2)
+        return true
+    }
+
+    /// Whether the slime is moving itself along: in the air, or sliding after a hop or a throw.
+    public var isMovingByItself: Bool { slime.map { !$0.canHop || $0.isAirborne } ?? false }
+
+    /// Looks the way it is going while it hops along; `nil` looks ahead again.
+    public func look(towards side: CGFloat?) {
+        scriptedGlance = side.map { CGPoint(x: $0, y: 0.05) }
+    }
+
+    /// The moods' movements, as muscles of the slime body: scaled is stretched or squashed, turned
+    /// is leaning (with the base left where it is, the top goes further than a turn would take it).
+    private func slimeMuscle() -> SlimeBody.Muscle {
+        let height = max(bodyHeight, 1)
+        return SlimeBody.Muscle(widen: Double(poseProxy.xScale), stretch: Double(poseProxy.yScale),
+                                lean: Double(-poseProxy.zRotation * 1.8 + poseProxy.position.x / height))
+    }
+
+    /// The shadow under the slime: smaller and fainter the higher it is, wider when it is squashed.
+    private func updateSlimeShadow(_ slime: SlimeBody) {
+        let up = CGFloat(slime.heightOffGround)
+        shadowSprite.xScale = CGFloat(slime.baseSpread) * max(1 - up * 0.9, 0.6)
+        shadowSprite.yScale = max(1 - up * 0.9, 0.6)
+        shadowSprite.alpha = max(1 - up * 1.6, 0.4)
+    }
+
+    /// Moves the window along by however far the slime has moved itself, and notices it landing.
+    private func followSlime() {
+        let height = bodyHeight
+        guard let (drift, landedNow) = jelly.withSlime({ ($0.takeDrift(), $0.takeLanding()) }) else { return }
+        let points = CGFloat(drift) * height
+        if abs(points) > 0.001 {
+            let moved = onDrift?(points) ?? 0
+            // Stopped by the edge of the screen: it bounces off it.
+            if abs(points - moved) > 0.5 { withSlime { $0.hitWall() } }
+        }
+        if let slime { updateSlimeShadow(slime) }
+        if landedNow, !isCarried {
+            onQuickMotion?(1.2)
+            if let landed = landedAfterCarry {
+                landedAfterCarry = nil
+                landed()
+            }
+        }
+    }
+
     /// Runs the soft body for this frame: tells it how the window moved, lets it swing, and draws
     /// the shape it is in now.
     private func updateJelly(currentTime: TimeInterval) {
@@ -683,7 +804,12 @@ public final class PetScene: SKScene {
             shake.add(speed, at: currentTime)
             handVelocity = CGVector(dx: handVelocity.dx * 0.35 + speed.dx * 0.65, dy: handVelocity.dy * 0.35 + speed.dy * 0.65)
         }
+        if usesSlime {
+            // The muscles are set before the step, so that the step bends the body into them.
+            withSlime { $0.muscle = slimeMuscle() }
+        }
         jelly.advance(by: step, windowVelocity: speed, bodySize: sprite.size)
+        if usesSlime { followSlime() }
         applyWarp()
     }
 
@@ -1290,7 +1416,14 @@ public final class PetScene: SKScene {
         let leg = max(duration - 1.05, 0.4) / 2
         // A sway or a fidget of the present look would fight the leaning.
         sprite.removeAction(forKey: "motion")
-        sprite.run(.sequence([
+        actor.removeAction(forKey: "motion")
+        if usesSlime {
+            // The mood's sway leaves off where it was; the slime leans by bending instead.
+            let upright = SKAction.group([.rotate(toAngle: 0, duration: 0.3), .scale(to: 1, duration: 0.3), .moveTo(x: size.width / 2, duration: 0.3)])
+            upright.timingMode = .easeInEaseOut
+            sprite.run(upright, withKey: "motion")
+        }
+        actor.run(.sequence([
             glance(side), turn(to: -side * lean, 0.3), .wait(forDuration: leg),
             glance(-side), turn(to: side * lean, 0.45), .wait(forDuration: leg),
             glance(nil), turn(to: 0, 0.3),
@@ -1307,7 +1440,7 @@ public final class PetScene: SKScene {
         let down = SKAction.scaleX(to: 1, y: 1, duration: 0.12)
         down.timingMode = .easeIn
         let wobble = SKAction.run { [weak self] in self?.playWobble(intensity: 0.75) }
-        sprite.run(.sequence([up, .wait(forDuration: 0.45), down, wobble]), withKey: "stretch")
+        actor.run(.sequence([up, .wait(forDuration: 0.45), down, wobble]), withKey: "stretch")
         shutEyes(for: 1.0)
         onQuickMotion?(1.2)
         return 2.0
@@ -1321,7 +1454,7 @@ public final class PetScene: SKScene {
         let sink = SKAction.scaleX(to: 1.06, y: 0.92, duration: 0.7)
         let rise = SKAction.scaleX(to: 1, y: 1, duration: 0.9)
         for action in [sink, rise] { action.timingMode = .easeInEaseOut }
-        sprite.run(.sequence([sink, .wait(forDuration: 0.3), rise]), withKey: "sigh")
+        actor.run(.sequence([sink, .wait(forDuration: 0.3), rise]), withKey: "sigh")
         return 1.9
     }
 
@@ -1471,6 +1604,9 @@ public final class PetScene: SKScene {
         sprite.zRotation = 0
         sprite.xScale = 1
         sprite.yScale = 1
+        poseProxy.position = .zero
+        poseProxy.zRotation = 0
+        poseProxy.setScale(1)
     }
 
     private func makeTexture(index: Int, manifest: PetManifest, sheet: SKTexture) -> SKTexture? {
