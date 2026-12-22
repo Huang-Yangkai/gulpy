@@ -129,6 +129,13 @@ public final class PetScene: SKScene {
     private var bodyWidth: CGFloat { sprite.size.width * CGFloat(bodyRect.width) }
     /// The body's base line in scene coordinates, with the pet standing on the ground.
     private var bodyBase: CGFloat { spriteBottomPadding + sprite.size.height * CGFloat(bodyRect.y) }
+    /// The empty room around the body standing at rest, on each side of the scene.
+    var bodyInsets: NSEdgeInsets {
+        guard sprite.size.height > 0 else { return NSEdgeInsets() }
+        let left = size.width / 2 + sprite.size.width * (CGFloat(bodyRect.x) - sprite.anchorPoint.x)
+        return NSEdgeInsets(top: max(size.height - bodyBase - bodyHeight, 0), left: max(left, 0),
+                            bottom: max(bodyBase, 0), right: max(size.width - left - bodyWidth, 0))
+    }
     /// One point of movement at the normal size, at the present size: hops, sways and the like are
     /// given in it, so that a pet twice the size hops twice as high and looks the same doing it.
     private var motionUnit: CGFloat { size.height / PetWindow.contentSize.height }

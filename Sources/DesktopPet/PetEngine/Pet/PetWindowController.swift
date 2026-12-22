@@ -198,6 +198,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         RunLoop.main.add(clockTimer, forMode: .common)
         self.clockTimer = clockTimer
         try scene.apply(character: character)
+        window.bodyInsets = scene.bodyInsets
         // The colour has to be applied explicitly: loading a pack always starts from the artwork itself.
         scene.setBodyColor(self.preferences.bodyColor)
         scene.setOpacity(self.preferences.opacity)
@@ -244,7 +245,6 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         let frame = window.frame
         let size = Self.contentSize(for: newScale)
         window.setContentSize(size)
-        window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.minY))
         hostView.frame = NSRect(origin: .zero, size: size)
         spriteView.frame = hostView.bounds
         glassView?.frame = hostView.bounds
@@ -252,6 +252,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         serverGlassView?.frame = hostView.bounds
         scene.size = size
         scene.relayout()
+        let feet = frame.minY + window.bodyInsets.bottom
+        window.bodyInsets = scene.bodyInsets
+        window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: feet - window.bodyInsets.bottom))
         // The sheets are kept at the detail this size shows.
         if let character = scene.currentCharacter { glass?.loadLens(from: character, kept: scene.detail.kept) }
 
@@ -271,6 +274,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     public func apply(character: PetCharacter) throws {
         try scene.apply(character: character)
+        window.bodyInsets = scene.bodyInsets
         // Applying a pack resets the scene to plain idle; bring the mood back.
         scene.setState(restingState)
         updateRefraction()
@@ -883,13 +887,12 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         requestedOffset: CGVector,
         visibleFrame: CGRect,
         windowSize: CGSize,
+        bodyInsets: NSEdgeInsets = NSEdgeInsets(),
         radius: CGFloat = 160
     ) -> CGPoint {
         let offsetX = min(max(requestedOffset.dx, -radius), radius)
-        return CGPoint(
-            x: min(max(home.x + offsetX, visibleFrame.minX + 8), visibleFrame.maxX - windowSize.width - 8),
-            y: min(max(home.y, visibleFrame.minY), visibleFrame.maxY - windowSize.height)
-        )
+        return PetWindow.origin(nearest: CGPoint(x: home.x + offsetX, y: home.y), size: windowSize,
+                                insets: bodyInsets, in: visibleFrame)
     }
 
     static func nextRoamStep(
@@ -1250,6 +1253,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             requestedOffset: requested,
             visibleFrame: visible,
             windowSize: window.frame.size,
+            bodyInsets: window.bodyInsets,
             radius: radius
         )
         let current = window.frame.origin
@@ -1293,7 +1297,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     /// The slime has moved itself `points` along the ground: the window follows, as far as the
     /// screen allows. Returns how far it went.
     private func slimeMoved(by points: CGFloat) -> CGFloat {
-        guard let (low, high) = slimeRange else { return 0 }
+        guard let (low, high) = groundRange else { return 0 }
         // Kept to a fraction of a point here: the window itself only goes to whole points, and the
         // slime moves a fraction of one in a frame as it comes to a stop.
         let shown = window.frame.minX
@@ -1320,11 +1324,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         return next - x
     }
 
-    /// Where the slime's window may go along the screen (its left edge), as far as it moves itself.
-    private var slimeRange: (CGFloat, CGFloat)? {
+    /// Where the pet's window may go along the screen (its left edge), as far as it moves itself.
+    private var groundRange: (CGFloat, CGFloat)? {
         guard let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return nil }
-        let low = visible.minX + 8
-        return (low, max(visible.maxX - window.frame.width - 8, low))
+        return PetWindow.horizontalRange(size: window.frame.size, insets: window.bodyInsets, in: visible)
     }
 
     /// Hops taken on the present stroll, to give up on one that gets nowhere.
@@ -1334,7 +1337,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     /// feet after the last, until it is there.
     private func updateSlimeRoaming(target: CGPoint) {
         // A target past where it can go (by the edge of the screen) would never be reached.
-        let goal = slimeRange.map { min(max(target.x, $0.0), $0.1) } ?? target.x
+        let goal = groundRange.map { min(max(target.x, $0.0), $0.1) } ?? target.x
         let remaining = goal - window.frame.minX
         let hopLength = window.frame.height * 0.2
         let arrived = abs(remaining) < 3 || (abs(remaining) < hopLength * 0.35 && !scene.isMovingByItself)
@@ -1393,8 +1396,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         }
         lastSlideTime = time
         let step = CGFloat(min(max(time - previous, 0), 1.0 / 30))
-        guard step > 0, let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
-        let low = visible.minX + 8, high = visible.maxX - window.frame.width - 8
+        guard step > 0, let (low, high) = groundRange else { return }
         let next = Self.slideStep(x: window.frame.minX, speed: speed, step: step, low: low, high: high)
         window.setFrameOrigin(NSPoint(x: next.x, y: window.frame.minY))
         if next.bounced {

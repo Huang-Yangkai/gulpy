@@ -59,8 +59,31 @@ final class PetBehaviorTests: XCTestCase {
             visibleFrame: CGRect(x: 0, y: 90, width: 1200, height: 750),
             windowSize: CGSize(width: 210, height: 230)
         )
-        XCTAssertLessThanOrEqual(edgeTarget.x + 210, 1192)
+        XCTAssertLessThanOrEqual(edgeTarget.x + 210, 1200)
         XCTAssertLessThanOrEqual(edgeTarget.y + 230, 840)
+    }
+
+    /// It is the body, not the see-through window around it, that stops at the edges of the screen.
+    @MainActor
+    func testTheBodyItselfReachesEveryEdgeOfTheScreen() throws {
+        let controller = try PetWindowController(character: try XCTUnwrap(CharacterStore().active))
+        let window = controller.window
+        let visible = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        func body() -> CGRect {
+            let insets = window.bodyInsets, frame = window.frame
+            return CGRect(x: frame.minX + insets.left, y: frame.minY + insets.bottom,
+                          width: frame.width - insets.left - insets.right, height: frame.height - insets.top - insets.bottom)
+        }
+        XCTAssertGreaterThan(window.bodyInsets.left, 5)
+        XCTAssertGreaterThan(window.bodyInsets.bottom, 5)
+
+        window.setFrameOrigin(NSPoint(x: visible.minX - 90, y: visible.minY - 50))
+        XCTAssertEqual(body().minX, visible.minX, accuracy: 1)
+        XCTAssertEqual(body().minY, visible.minY, accuracy: 1)
+        window.setFrameOrigin(NSPoint(x: visible.maxX - window.frame.width + 90, y: visible.maxY - window.frame.height + 20))
+        XCTAssertEqual(body().maxX, visible.maxX, accuracy: 1)
+        window.setFrameOrigin(NSPoint(x: visible.midX, y: visible.maxY - window.frame.height + window.bodyInsets.top))
+        XCTAssertEqual(body().maxY, visible.maxY, accuracy: 1)
     }
 
     @MainActor
@@ -145,6 +168,7 @@ final class PetBehaviorTests: XCTestCase {
         // and at the edge of the screen a window cannot grow around its middle.
         controller.moveHome(to: CGPoint(x: 300, y: 300))
         let before = controller.window.frame
+        let feet = before.minY + controller.window.bodyInsets.bottom
         let sprite = controller.scene.body
 
         controller.setScale(1.5)
@@ -155,7 +179,7 @@ final class PetBehaviorTests: XCTestCase {
         let bodyShare = try XCTUnwrap(CharacterStore().active?.manifest.body?.height)
         XCTAssertEqual(sprite.frame.height * CGFloat(bodyShare), 315 * 0.44, accuracy: 0.001, "the body scales up exactly 1.5x")
         // AppKit may nudge a window by up to a point to line it up with screen pixels.
-        XCTAssertEqual(controller.window.frame.minY, before.minY, accuracy: 1, "feet stay on the same spot")
+        XCTAssertEqual(controller.window.frame.minY + controller.window.bodyInsets.bottom, feet, accuracy: 1, "feet stay on the same spot")
         XCTAssertEqual(controller.window.frame.midX, before.midX, accuracy: 1, "still centred on that spot")
         // The clickable body follows along.
         XCTAssertTrue(controller.scene.isOpaque(at: CGPoint(x: 157.5, y: 120)))
