@@ -24,6 +24,10 @@ final class Climber {
     }
     private var leap: Leap?
     var isInTheAir: Bool { leap != nil }
+    /// Where its body will be once it has landed; `nil` while it is not in the air.
+    var landing: CGRect? {
+        leap.map { pet.bodyFrame.offsetBy(dx: $0.to.x - pet.window.frame.minX, dy: $0.to.y - pet.window.frame.minY) }
+    }
 
     private var isLooking = false
     private var lastLook: TimeInterval = 0

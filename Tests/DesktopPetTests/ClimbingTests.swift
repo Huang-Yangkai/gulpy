@@ -73,6 +73,20 @@ final class ClimbingTests: XCTestCase {
         XCTAssertLessThan(range.1 - range.0, 600, "up there it can only go as far as the edge does")
     }
 
+    /// Others have to know where it is going to, not only where it is, or two land on one spot.
+    @MainActor
+    func testWhereItWillLandIsKnownWhileItIsInTheAir() throws {
+        let (pet, desk, visible) = try makePet()
+        XCTAssertNil(pet.climber.landing)
+        desk.windows = [window(7, visible.minX + 150, visible.minY + 50, 600, 250)]
+        pet.climber.climb(within: 400) { _ in }
+        wait(5) { pet.climber.landing != nil }
+        let landing = try XCTUnwrap(pet.climber.landing)
+        wait(5) { !pet.climber.isInTheAir }
+        XCTAssertEqual(landing.midX, pet.bodyFrame.midX, accuracy: 2)
+        XCTAssertEqual(landing.minY, desk.windows[0].frame.maxY, accuracy: 2)
+    }
+
     @MainActor
     func testItFallsWhenTheWindowIsGone() throws {
         let (pet, desk, _) = try climbed()

@@ -30,7 +30,6 @@ final class Slime: Identifiable {
 @MainActor
 @Observable
 final class SlimeRoster {
-    static let limit = 3
     /// What new slimes are called and coloured, in turn; the settings offer the same colours.
     static let colours: [(name: String, hex: String)] = [
         ("天蓝", "#7CC4F5"), ("葡萄", "#B49CF2"), ("蜜桃", "#FFA98F"), ("草莓", "#FF94B4"), ("柠檬", "#F7DB6A"),
@@ -39,7 +38,6 @@ final class SlimeRoster {
 
     private(set) var slimes: [Slime]
     var first: Slime { slimes[0] }
-    var hasRoom: Bool { slimes.count < Self.limit }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let stomachs: URL?
@@ -51,7 +49,7 @@ final class SlimeRoster {
         self.stomachs = stomachs
         slimes = [Slime(id: Slime.firstID, preferences: preferences, stomach: Stomach(root: stomachs))]
         let others = defaults.object(forKey: Self.key) as? [String] ?? []
-        slimes += others.prefix(Self.limit - 1).map(make)
+        slimes += others.map(make)
     }
 
     subscript(id: String?) -> Slime? { slimes.first { $0.id == id } }
@@ -61,13 +59,16 @@ final class SlimeRoster {
               stomach: Stomach(root: stomachs, owner: id))
     }
 
-    /// Another one, as large as the first and of a colour none has yet; `nil` if there is no room.
-    func add() -> Slime? {
-        guard hasRoom else { return nil }
+    /// Another one, as large as the first and of the colour the fewest have yet.
+    @discardableResult
+    func add() -> Slime {
         let slime = make(String(UUID().uuidString.prefix(8)))
-        let taken = Set(slimes.compactMap(\.preferences.bodyColorHex))
-        let look = Self.colours.first { !taken.contains($0.hex) } ?? Self.colours[0]
-        slime.preferences.name = look.name
+        let colours = slimes.compactMap(\.preferences.bodyColorHex), names = Set(slimes.compactMap(\.preferences.name))
+        func count(_ hex: String) -> Int { colours.filter { $0 == hex }.count }
+        // The first of them, where several are as rare.
+        let look = Self.colours.min { count($0.hex) < count($1.hex) }!
+        slime.preferences.name = names.contains(look.name)
+            ? (2...).lazy.map { "\(look.name) \($0)" }.first { !names.contains($0) } : look.name
         slime.preferences.bodyColorHex = look.hex
         slime.preferences.scale = first.preferences.scale
         slime.preferences.opacity = first.preferences.opacity

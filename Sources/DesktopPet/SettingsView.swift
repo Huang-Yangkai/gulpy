@@ -72,7 +72,7 @@ struct SettingsView: View {
             .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
             .ignoresSafeArea(edges: .top)
         }
-        .frame(minWidth: 660, minHeight: 480)
+        .frame(minWidth: 660, minHeight: 510)
         .onAppear { viewModel.reloadCharacters() }
     }
 
@@ -107,6 +107,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 10)
             Spacer(minLength: 10)
+            MemoryLine(count: viewModel.slimes.count).padding(.bottom, 12)
         }
         .frame(width: 180)
         .background(SidebarMaterial().ignoresSafeArea())
@@ -118,34 +119,63 @@ struct SettingsView: View {
 private struct SlimePicker: View {
     @Bindable var viewModel: SettingsViewModel
 
+    /// As many as fit side by side in the sidebar, and rows to be seen without scrolling.
+    private static let columns = 4, rows: CGFloat = 2.5, rowHeight: CGFloat = 38
+
     var body: some View {
-        HStack(spacing: 4) {
-            if viewModel.slimes.count > 1 {
-                ForEach(viewModel.slimes) { slime in
-                    let isChosen = slime.id == viewModel.chosen?.id, name = viewModel.name(of: slime.preferences)
-                    Button { viewModel.chosenID = slime.id } label: {
-                        PetPortrait(character: viewModel.activeCharacter, mood: .happy, colour: slime.preferences.bodyColor)
-                            .frame(width: 32, height: 28)
-                            .padding(3)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isChosen ? Color.accentColor.opacity(0.28) : .clear))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(name)
-                    .accessibilityLabel(name)
-                    .accessibilityAddTraits(isChosen ? .isSelected : [])
+        VStack(spacing: 6) {
+            if viewModel.slimes.count > 1 { grid }
+            Button { viewModel.addSlime() } label: { Label("再来一只", systemImage: "plus") }.controlSize(.small)
+        }
+    }
+
+    @ViewBuilder private var grid: some View {
+        let count = viewModel.slimes.count
+        // Centred while they fit in one row.
+        let columns = Array(repeating: GridItem(.fixed(Self.rowHeight), spacing: 2), count: min(count, Self.columns))
+        let rows = CGFloat((count + Self.columns - 1) / Self.columns)
+        ScrollViewReader { scroller in
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 0) {
+                    ForEach(viewModel.slimes) { tile($0).id($0.id) }
                 }
             }
-            if viewModel.roster?.hasRoom == true {
-                Button { viewModel.addSlime() } label: {
-                    if viewModel.slimes.count > 1 { Image(systemName: "plus").frame(width: 14, height: 18) } else { Label("再来一只", systemImage: "plus") }
-                }
-                .controlSize(.small)
-                .help("再来一只史莱姆，最多 \(SlimeRoster.limit) 只")
-                .accessibilityLabel("再来一只史莱姆")
+            .scrollDisabled(rows <= Self.rows)
+            .frame(height: min(rows, Self.rows) * Self.rowHeight)
+            .onChange(of: viewModel.chosenID, initial: true) { _, id in scroller.scrollTo(id) }
+        }
+    }
+
+    private func tile(_ slime: Slime) -> some View {
+        let isChosen = slime.id == viewModel.chosen?.id, name = viewModel.name(of: slime.preferences)
+        return Button { viewModel.chosenID = slime.id } label: {
+            PetPortrait(character: viewModel.activeCharacter, mood: .happy, colour: slime.preferences.bodyColor)
+                .frame(width: 32, height: 28)
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isChosen ? Color.accentColor.opacity(0.28) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+}
+
+/// How much memory the app takes, all slimes and this window together: they share too much for
+/// there to be a figure for each.
+private struct MemoryLine: View {
+    let count: Int
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            if let bytes = MemoryUse.now {
+                Label("内存 \(bytes / 1_048_576) MB" + (count > 1 ? " · \(count) 只" : ""), systemImage: "memorychip")
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }
+        .help("所有史莱姆加上这个设置窗口一共用的内存，和“活动监视器”里显示的一样")
     }
 }
 

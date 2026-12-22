@@ -379,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         pet.onSound = { [weak self] sound in self?.play(sound) }
         pet.onSeeksCompany = { [weak self, weak pet] in pet.flatMap { self?.company.seek($0) } ?? false }
         pet.climber.taken = { [weak self, weak pet] in
-            self?.company.pets().filter { $0 !== pet && $0.isOut }.map(\.bodyFrame) ?? []
+            self?.company.pets().filter { $0 !== pet && $0.isOut }.map { $0.climber.landing ?? $0.bodyFrame } ?? []
         }
         pet.climber.onFall = { [weak self, weak pet] in
             guard let line = self?.speech.falling() else { return }
@@ -439,7 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     /// Has another slime come along, next to the ones there are.
     @discardableResult
     func addSlime() -> Slime? {
-        guard let slime = roster.add() else { return nil }
+        let slime = roster.add()
         do {
             try bringUp(slime)
         } catch {
@@ -464,11 +464,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         guard let first = others.first, let visible = (first.screen ?? NSScreen.main)?.visibleFrame else { return window.frame.origin }
         let ground = first.frame.minY + first.bodyInsets.bottom - window.bodyInsets.bottom
         let step = window.frame.width - window.bodyInsets.left - window.bodyInsets.right
-        let places = (1...8).flatMap { number in [1, -1].map { first.frame.midX + step * 1.15 * CGFloat(number * $0) } }
-        let free = places.first { middle in
-            middle - step / 2 >= visible.minX && middle + step / 2 <= visible.maxX
-                && others.allSatisfy { abs($0.frame.midX - middle) >= step || abs($0.frame.midY - ground) > window.frame.height * 1.5 }
-        }
+        let around = 1...max(Int(visible.width / step) + 1, 1)
+        let low = visible.minX + step / 2, high = visible.maxX - step / 2, middle = first.frame.midX
+        let places: [CGFloat] = around.flatMap { number -> [CGFloat] in
+            let away = step * 1.15 * CGFloat(number)
+            return [middle + away, middle - away]
+        }.filter { $0 >= low && $0 <= high }
+        let near = others.filter { abs($0.frame.midY - ground) <= window.frame.height * 1.5 }
+        /// How far the closest of them is from there.
+        func room(_ middle: CGFloat) -> CGFloat { near.map { abs($0.frame.midX - middle) }.min() ?? .infinity }
+        // With none left, where it is least crowded.
+        let free = places.first { room($0) >= step }
+            ?? stride(from: low, through: high, by: 8).max { room($0) < room($1) }
         return CGPoint(x: (free ?? first.frame.midX) - window.frame.width / 2, y: ground)
     }
 
@@ -1212,7 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             window.isReleasedWhenClosed = false
             window.delegate = self
             // Tall enough for the pages as they usually are; the longer ones scroll.
-            window.contentMinSize = NSSize(width: 660, height: 480)
+            window.contentMinSize = NSSize(width: 660, height: 510)
             window.center()
             window.contentView = NSHostingView(rootView: SettingsView(viewModel: settingsViewModel, initialPage: page))
             settingsWindowController = NSWindowController(window: window)

@@ -24,14 +24,13 @@ final class SlimeRosterTests: XCTestCase {
     }
 
     @MainActor
-    func testThereAreUpToThreeAndTheyAreRemembered() throws {
+    func testTheyAreRemembered() throws {
         let defaults = MemoryDefaults()
         let slimes = roster(defaults)
         XCTAssertEqual(slimes.slimes.count, 1, "only the one there always was")
         slimes.first.preferences.bodyColorHex = "#7CC4F5"
         slimes.first.preferences.scale = 0.5
-        let second = try XCTUnwrap(slimes.add()), third = try XCTUnwrap(slimes.add())
-        XCTAssertNil(slimes.add(), "no more than three")
+        let second = slimes.add(), third = slimes.add()
         XCTAssertEqual(second.preferences.scale, 0.5, "as large as the first")
         let colours = slimes.slimes.compactMap(\.preferences.bodyColorHex)
         XCTAssertEqual(Set(colours).count, 3, "each of its own colour")
@@ -43,11 +42,53 @@ final class SlimeRosterTests: XCTestCase {
     }
 
     @MainActor
+    func testThereCanBeAnyNumberEachWithANameOfItsOwn() throws {
+        let defaults = MemoryDefaults(), slimes = roster(defaults), colours = SlimeRoster.colours.count
+        for _ in 0..<(colours * 2 + 1) { slimes.add() }
+        let names = slimes.slimes.compactMap(\.preferences.name)
+        XCTAssertEqual(names.count, colours * 2 + 1)
+        XCTAssertEqual(Set(names).count, names.count)
+        XCTAssertEqual(Array(names[colours...(colours + 1)]), ["天蓝 2", "葡萄 2"])
+        XCTAssertEqual(names.last, "天蓝 3")
+        for colour in SlimeRoster.colours {
+            let of = slimes.slimes.filter { $0.preferences.bodyColorHex == colour.hex }.count
+            XCTAssertTrue((2...3).contains(of), "spread over all colours")
+        }
+        XCTAssertEqual(roster(defaults).slimes.map(\.id), slimes.slimes.map(\.id))
+    }
+
+    /// Side by side while there is room, and on screen in any case.
+    @MainActor
+    func testNewOnesFindAPlaceUntilThereIsNoneAndThenTheLeastCrowded() throws {
+        let slimes = roster(MemoryDefaults())
+        slimes.first.preferences.roamingEnabled = false
+        slimes.first.preferences.soundEnabled = false
+        slimes.first.preferences.scale = 2
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(), roster: slimes, keepsakes: Keepsakes(), pocket: Pocket())
+        defer { for slime in slimes.slimes.dropFirst() { delegate.removeSlime(slime) } }
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+        var middles: [CGFloat] = []
+        for _ in 0..<8 {
+            let frame = try XCTUnwrap(delegate.addSlime()?.pet?.window).frame
+            XCTAssertGreaterThanOrEqual(frame.midX, screen.minX)
+            XCTAssertLessThanOrEqual(frame.midX, screen.maxX)
+            XCTAssertFalse(middles.contains { abs($0 - frame.midX) < 8 }, "never right on top of another")
+            middles.append(frame.midX)
+        }
+    }
+
+    @MainActor
+    func testTheMemoryInUseIsKnown() throws {
+        let used = try XCTUnwrap(MemoryUse.now)
+        XCTAssertTrue((5_000_000...5_000_000_000).contains(used), "\(used)")
+    }
+
+    @MainActor
     func testSomeSettingsAreItsOwnAndTheRestAreShared() throws {
         let defaults = MemoryDefaults()
         let slimes = roster(defaults)
         let first = slimes.first.preferences
-        let second = try XCTUnwrap(slimes.add()).preferences, third = try XCTUnwrap(slimes.add()).preferences
+        let second = slimes.add().preferences, third = slimes.add().preferences
         second.scale = 1.7
         second.job = .folder
         second.digestedFolderPath = "/tmp/a"
@@ -77,7 +118,7 @@ final class SlimeRosterTests: XCTestCase {
     func testOneThatIsLetGoLeavesNothingBehind() throws {
         let defaults = MemoryDefaults()
         let slimes = roster(defaults)
-        let second = try XCTUnwrap(slimes.add())
+        let second = slimes.add()
         second.preferences.savedOrigin = .zero
         let key = "desktoppet.slime.\(second.id).name"
         XCTAssertNotNil(defaults.object(forKey: key))
@@ -95,7 +136,7 @@ final class SlimeRosterTests: XCTestCase {
     func testEachGoesOnWithItsOwnFilesAndTheFirstWithThoseOfOneThatIsGone() throws {
         let defaults = MemoryDefaults()
         let slimes = roster(defaults)
-        let second = try XCTUnwrap(slimes.add())
+        let second = slimes.add()
         let a = try slimes.first.stomach.eat(file("a.txt")).get(), b = try second.stomach.eat(file("b.txt")).get()
         slimes.remove(second)
         XCTAssertEqual(slimes.slimes.count, 2, "not with a file in its stomach")
@@ -159,7 +200,6 @@ final class SlimeRosterTests: XCTestCase {
         let window = try XCTUnwrap(second.pet?.window)
         XCTAssertTrue(window.isVisible)
         let third = try XCTUnwrap(delegate.addSlime())
-        XCTAssertNil(delegate.addSlime())
         XCTAssertEqual(third.pet?.window.isVisible, true)
 
         XCTAssertEqual(slimes.slimes.compactMap { $0.pet?.glassLook.wash }, [AppDelegate.washAmongOthers, AppDelegate.washAmongOthers])
