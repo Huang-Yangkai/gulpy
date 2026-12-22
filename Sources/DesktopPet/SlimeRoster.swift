@@ -71,6 +71,7 @@ final class SlimeRoster {
         slime.preferences.bodyColorHex = look.hex
         slime.preferences.scale = first.preferences.scale
         slime.preferences.opacity = first.preferences.opacity
+        slime.preferences.colourDepth = first.preferences.colourDepth
         slimes.append(slime)
         save()
         return slime

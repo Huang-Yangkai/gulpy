@@ -90,12 +90,15 @@ final class PetPreferencesTests: XCTestCase {
 
         XCTAssertNil(preferences.bodyColorHex, "the artwork's own colour until the user picks one")
         XCTAssertEqual(preferences.opacity, 1)
+        XCTAssertEqual(preferences.colourDepth, 0.5)
+        preferences.colourDepth = 0.8
 
         preferences.bodyColorHex = "#FF8A00"
         preferences.setOpacity(0.6)
         let reloaded = PetPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.bodyColor?.hexString, "#FF8A00")
         XCTAssertEqual(reloaded.opacity, 0.6)
+        XCTAssertEqual(reloaded.colourDepth, 0.8)
 
         preferences.bodyColorHex = nil
         XCTAssertNil(PetPreferences(defaults: defaults).bodyColorHex, "choosing the default removes the stored colour")

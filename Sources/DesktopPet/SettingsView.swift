@@ -292,6 +292,10 @@ private struct AppearancePage: View {
                 } else {
                     Named("颜色", "这个形象的身体颜色还不能单独改").foregroundStyle(.secondary)
                 }
+                if viewModel.canRefract, viewModel.refraction {
+                    SliderRow(title: "颜色浓度", value: $preferences.colourDepth, range: 0...1,
+                              note: "越淡越像清水，越浓越像果冻", shown: SliderRow.percent(preferences.colourDepth))
+                }
                 SliderRow(title: "不透明度", value: $preferences.opacity, range: PetPreferences.opacityRange,
                           shown: SliderRow.percent(preferences.opacity))
             }

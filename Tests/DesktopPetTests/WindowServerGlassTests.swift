@@ -148,6 +148,19 @@ final class WindowServerGlassTests: XCTestCase {
         XCTAssertLessThan(lit.2, 6, "in its own colour, not in grey")
     }
 
+    func testColourDepthGoesFromClearToFullAndLeavesTheMiddleAsItIs() {
+        var look = GlassRenderer.Look()
+        for wash in [Float(0), 0.42] {
+            look.wash = wash
+            XCTAssertEqual(look.withColour(0.5), look)
+            let clear = look.withColour(0), full = look.withColour(1)
+            XCTAssertEqual([clear.wash, clear.glow], [0, 0])
+            XCTAssertGreaterThan(clear.tintAmount, 0.1, "still told by its colour over something light")
+            XCTAssertGreaterThan(full.wash, look.wash)
+            XCTAssertGreaterThan(full.glow, look.glow)
+        }
+    }
+
     // MARK: In the pet's window
 
     @MainActor

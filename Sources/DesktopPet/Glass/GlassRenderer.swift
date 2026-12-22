@@ -76,6 +76,17 @@ public final class GlassRenderer {
         public var wash: Float = 0
         /// How much it lights up by itself where it is dark behind it. Over white this changes nothing.
         public var glow: Float = 0.42
+        /// The same glass with less or more colour to it: 0 is nearly clear, 0.5 as it is, 1 as full
+        /// as it gets, with only a little of what is behind it to be seen.
+        func withColour(_ depth: Float) -> Look {
+            var look = self
+            let times = 2 * min(max(depth, 0), 1), more = max(times - 1, 0)
+            look.tintAmount = min(tintAmount * (0.35 + 0.65 * times), 1)
+            look.wash = min(wash * times + 0.2 * more * (1 - wash), 0.85)
+            look.glow = glow * times
+            return look
+        }
+
         /// How solid the pet is; follows the opacity setting.
         var opacity: Float = 1
         /// The glass's colour; follows the body colour.

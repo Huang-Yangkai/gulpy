@@ -36,12 +36,12 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, sensesMac, asksAboutDownloads, downloadsFolderPath
+             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, sensesMac, asksAboutDownloads, downloadsFolderPath, colourDepth
 
         /// Whether each slime has its own.
         var isOwn: Bool {
             switch self {
-            case .name, .scale, .bodyColorHex, .opacity, .job, .digestedFolderPath, .digestionTime: return true
+            case .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime: return true
             default: return false
             }
         }
@@ -107,6 +107,11 @@ public final class PetPreferences {
         didSet { if bodyColorHex != oldValue { changed(.bodyColorHex) } }
     }
     /// How solid the pet is: 1 is opaque, lower values let the desktop show through.
+    /// How full the glass's colour is: from nearly clear water, 0, to a thick jelly, 1.
+    public var colourDepth: Double {
+        didSet { if colourDepth != oldValue { changed(.colourDepth) } }
+    }
+
     public var opacity: Double {
         didSet { if opacity != oldValue { changed(.opacity) } }
     }
@@ -218,6 +223,7 @@ public final class PetPreferences {
         launchAtLogin = flag(.launchAtLogin) ?? false
         bodyColorHex = defaults.object(forKey: defaultsKey(.bodyColorHex)) as? String
         opacity = Self.clamp(number(.opacity) ?? 1, to: Self.opacityRange)
+        colourDepth = Self.clamp(number(.colourDepth) ?? 0.5, to: 0...1)
         refractionEnabled = flag(.refractionEnabled) ?? false
         glassUsesScreenCapture = flag(.glassUsesScreenCapture) ?? false
         showMessages = flag(.showMessages) ?? true
@@ -262,7 +268,7 @@ public final class PetPreferences {
         case .sensesMac: sensesMac = other.sensesMac
         case .asksAboutDownloads: asksAboutDownloads = other.asksAboutDownloads
         case .downloadsFolderPath: downloadsFolderPath = other.downloadsFolderPath
-        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .job, .digestedFolderPath, .digestionTime: break
+        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime: break
         }
     }
 
@@ -355,6 +361,7 @@ public final class PetPreferences {
         case .launchAtLogin: defaults.set(launchAtLogin, forKey: name)
         case .bodyColorHex:
             if let bodyColorHex { defaults.set(bodyColorHex, forKey: name) } else { defaults.removeObject(forKey: name) }
+        case .colourDepth: defaults.set(colourDepth, forKey: name)
         case .opacity: defaults.set(opacity, forKey: name)
         case .refractionEnabled: defaults.set(refractionEnabled, forKey: name)
         case .glassUsesScreenCapture: defaults.set(glassUsesScreenCapture, forKey: name)

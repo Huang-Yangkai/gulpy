@@ -595,7 +595,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     /// How the glass looks this frame: as set, in the pet's colour and as solid as the pet is.
     private func currentLook() -> GlassRenderer.Look {
-        var look = glassLook
+        var look = glassLook.withColour(Float(preferences.colourDepth))
         if let colour = scene.glassTint?.usingColorSpace(.sRGB) {
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
             colour.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
@@ -1235,6 +1235,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             applyAlwaysOnTop()
         case .bodyColorHex:
             scene.setBodyColor(preferences.bodyColor)
+        case .colourDepth:
+            // The glass is drawn from it every frame.
+            break
         case .opacity:
             scene.setOpacity(preferences.opacity)
         case .refractionEnabled, .glassUsesScreenCapture:
