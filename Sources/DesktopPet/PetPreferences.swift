@@ -36,7 +36,7 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits
+             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, asksAboutDownloads, downloadsFolderPath
 
         /// Whether each slime has its own.
         var isOwn: Bool {
@@ -136,6 +136,16 @@ public final class PetPreferences {
         didSet { if dressesUp != oldValue { changed(.dressesUp) } }
     }
 
+    /// Whether one of them asks what to do with a new file in the downloads folder.
+    public var asksAboutDownloads: Bool {
+        didSet { if asksAboutDownloads != oldValue { changed(.asksAboutDownloads) } }
+    }
+
+    /// Where downloads are put that are to be filed away; `nil` until one has been chosen.
+    public var downloadsFolderPath: String? {
+        didSet { if downloadsFolderPath != oldValue { changed(.downloadsFolderPath) } }
+    }
+
     /// Whether the slimes go to see each other, while they may move about.
     public var visits: Bool {
         didSet { if visits != oldValue { changed(.visits) } }
@@ -204,6 +214,8 @@ public final class PetPreferences {
         keepsHours = flag(.keepsHours) ?? true
         dressesUp = flag(.dressesUp) ?? true
         visits = flag(.visits) ?? true
+        asksAboutDownloads = flag(.asksAboutDownloads) ?? false
+        downloadsFolderPath = defaults.object(forKey: defaultsKey(.downloadsFolderPath)) as? String
         // There used to be only two things to do with them, and a switch between the two.
         let sends = defaults.object(forKey: slime.map { "desktoppet.slime.\($0).digestedToFolder" } ?? "desktoppet.pref.digestedToFolder") as? Bool
         job = (defaults.object(forKey: defaultsKey(.job)) as? String).flatMap(Job.init(rawValue:)) ?? (sends == true ? .folder : .trash)
@@ -234,6 +246,8 @@ public final class PetPreferences {
         case .keepsHours: keepsHours = other.keepsHours
         case .dressesUp: dressesUp = other.dressesUp
         case .visits: visits = other.visits
+        case .asksAboutDownloads: asksAboutDownloads = other.asksAboutDownloads
+        case .downloadsFolderPath: downloadsFolderPath = other.downloadsFolderPath
         case .clickSound, .name, .scale, .bodyColorHex, .opacity, .job, .digestedFolderPath, .digestionTime: break
         }
     }
@@ -335,6 +349,9 @@ public final class PetPreferences {
         case .job: defaults.set(job.rawValue, forKey: name)
         case .dressesUp: defaults.set(dressesUp, forKey: name)
         case .visits: defaults.set(visits, forKey: name)
+        case .asksAboutDownloads: defaults.set(asksAboutDownloads, forKey: name)
+        case .downloadsFolderPath:
+            if let downloadsFolderPath { defaults.set(downloadsFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .digestedFolderPath:
             if let digestedFolderPath { defaults.set(digestedFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .digestionTime: defaults.set(digestionTime, forKey: name)

@@ -992,6 +992,37 @@ public final class PetScene: SKScene {
         belly.hold(id: id, picture: picture, eatenAt: eatenAt, duration: duration)
     }
 
+    // MARK: - In its mouth
+
+    private var held: SKSpriteNode?
+    private static let mouth = CGPoint(x: 0.02, y: 0.20)
+
+    /// Has something in its mouth, to be seen; `nil` for nothing any more.
+    func holdInMouth(_ picture: CGImage?) {
+        held?.run(.sequence([.group([.fadeOut(withDuration: 0.18), .scale(by: 0.7, duration: 0.18)]), .removeFromParent()]))
+        held = nil
+        guard let picture else { return }
+        let node = SKSpriteNode(texture: SKTexture(cgImage: picture))
+        // In front of the face, under the hat.
+        node.zPosition = 1.5
+        node.alpha = 0
+        node.run(.fadeIn(withDuration: 0.2))
+        addChild(node)
+        held = node
+        updateHeld()
+    }
+
+    private func updateHeld() {
+        guard let held, sprite.size.width > 0, sprite.size.height > 0 else { return }
+        held.position = bodyPoints()(Self.mouth)
+        held.zRotation = sprite.zRotation - 0.14
+        let side = bodyHeight * 0.44
+        held.size = CGSize(width: side, height: side)
+    }
+
+    /// Where its mouth is, in its window.
+    var mouthInWindow: CGPoint { convertPoint(toView: bodyPoints()(Self.mouth)) }
+
     // MARK: - Hat
 
     private var hat: SKSpriteNode?
@@ -1251,6 +1282,7 @@ public final class PetScene: SKScene {
         look(currentTime: currentTime, cursor: NSEvent.mouseLocation)
         updateBelly(currentTime)
         updateHat()
+        updateHeld()
         onFrame?()
         guard eyeVisibleStates.contains(visualState.rawValue),
               eyeTrackingConfig != nil,

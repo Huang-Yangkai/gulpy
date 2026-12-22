@@ -28,5 +28,7 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>打开“来了新下载就问我”后，Gulpy 会留意“下载”文件夹里新出现的文件，问你要留着、归档还是删除。</string>
 </dict>
 </plist>

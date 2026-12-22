@@ -348,7 +348,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     /// off, while the pet is out of sight, or while it is on the move: a bubble stays where it was
     /// put up, so one is taken down as soon as the pet moves.
     public func say(_ message: String, for duration: TimeInterval? = nil) {
-        guard preferences.showMessages, !isHidden, !isRoaming, !message.isEmpty else { return }
+        guard preferences.showMessages, !isHidden, !isRoaming, question == nil, !message.isEmpty else { return }
         bubble.show(message, above: scene.speechAnchor, in: spriteView, windowLevel: window.level, for: duration)
     }
 
@@ -936,9 +936,11 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
     var isOut: Bool { !isHidden }
     /// Whether it is just standing about, and may move of its own accord.
-    var isFree: Bool {
-        !isHidden && isRoamingEnabled && !roamingPaused && preferences.visits && meeting == nil && !isRoaming && !isPerformingActivity
-            && !scene.isCarried && slideSpeed == nil && food == .none && !spriteView.isPointerDown && !scene.isMovingByItself
+    var isFree: Bool { isIdle && isRoamingEnabled && !roamingPaused && preferences.visits && meeting == nil }
+    /// Whether nothing is going on with it.
+    var isIdle: Bool {
+        !isHidden && !isRoaming && !isPerformingActivity && !scene.isCarried && slideSpeed == nil && food == .none
+            && !spriteView.isPointerDown && !scene.isMovingByItself
     }
 
     /// Takes part in a visit, which from now on says what it does, until it leaves or is called away.
@@ -966,6 +968,51 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         } else {
             completeActivityStep()
         }
+    }
+
+    // MARK: - Asking
+
+    /// What came of a question: the number of the answer, that nobody answered, or that something
+    /// else came up and it may be asked again.
+    enum Reply: Equatable { case answer(Int), ignored, interrupted }
+    private struct Question {
+        let id = UUID()
+        let reply: (Reply) -> Void
+    }
+    private var question: Question?
+    var isAsking: Bool { question != nil }
+    /// Left alone this long, it takes it that all is to stay as it is.
+    static let asksFor: TimeInterval = 60
+
+    /// Holds something in its mouth and asks about it.
+    func ask(_ title: String, detail: String, holding picture: CGImage?, answers: [(title: String, isDestructive: Bool)],
+             reply: @escaping (Reply) -> Void) {
+        touched()
+        cancelRoaming()
+        isPerformingActivity = true
+        let question = Question(reply: reply)
+        self.question = question
+        scene.setState(.idle)
+        scene.holdInMouth(picture)
+        scene.hop(by: 0, height: 0.12)
+        onSound?(.lift)
+        let options = answers.enumerated().map { index, answer in
+            QuestionView.Answer(title: answer.title, isDestructive: answer.isDestructive) { [weak self] in self?.settle(question.id, .answer(index)) }
+        }
+        bubble.ask(QuestionView(title: title, detail: detail, answers: options), above: scene.speechAnchor, in: spriteView, windowLevel: window.level)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.asksFor) { [weak self] in self?.settle(question.id, .ignored) }
+    }
+
+    /// Answers the question it is asking, as its buttons do.
+    func answer(_ index: Int) { if let question { settle(question.id, .answer(index)) } }
+
+    private func settle(_ id: UUID, _ reply: Reply) {
+        guard let question, question.id == id else { return }
+        self.question = nil
+        scene.holdInMouth(nil)
+        bubble.close()
+        completeActivityStep()
+        question.reply(reply)
     }
 
     // MARK: - Roaming
@@ -1001,6 +1048,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     public func windowDidMove(_ notification: Notification) {
         onMove?(window.frame)
+        if question != nil { cancelRoaming() }
         bubble.close()
     }
 
@@ -1100,13 +1148,13 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             }
             updateRefraction()
         case .showMessages:
-            if !preferences.showMessages { bubble.close() }
+            if !preferences.showMessages, question == nil { bubble.close() }
         case .keepsHours:
             applyRestingState()
         case .dressesUp:
             dressUp()
         case .name, .job, .digestedFolderPath, .digestionTime,
-             .visits, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
+             .visits, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
         }
@@ -1718,6 +1766,12 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         let left = meeting
         meeting = nil
         left?.broken(by: self)
+        if let question {
+            self.question = nil
+            scene.holdInMouth(nil)
+            bubble.close()
+            question.reply(.interrupted)
+        }
     }
 
     private static func restoredOrigin(size: NSSize, preferences: PetPreferences) -> CGPoint {

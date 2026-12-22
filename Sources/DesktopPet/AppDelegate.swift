@@ -38,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         givenSettingsViewModel = settingsViewModel
         super.init()
     }
+    /// Watches the downloads folder, while it is asked to.
+    private var downloads: DownloadWatcher?
+    private var arrivals = NewArrivals()
+    private var askTimer: Timer?
     private var statusItem: NSStatusItem?
     private var habitEngine: HabitEngine?
     private let speech = PetSpeech()
@@ -87,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         // value does not look like the user flipping it.
         syncLaunchAtLogin()
         preferences.observe { [weak self] key in self?.preferenceChanged(key) }
+        watchDownloads()
         // The sounds are loaded once the launch is over, off the main thread, so that the first poke
         // does not wait for the audio system to start.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.warmUpSounds() }
@@ -177,6 +182,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                     guard let self, self.roster.slimes.count > 1, let guest = self.roster.slimes[1].pet, let host = self.petController else { return }
                     print("visit:", self.company.visit(guest, host, for: encounter))
+                }
+            case "answer":
+                // `--demo answer 1`: the question about a download is answered by itself, after a while.
+                let which = ProcessInfo.processInfo.arguments.dropFirst(index + 2).first.flatMap { Int($0) } ?? 0
+                Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let pet = self?.roster.slimes.compactMap(\.pet).first(where: \.isAsking) else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { pet.answer(which) }
+                    }
                 }
             case "note":
                 // It is given a link to remember.
@@ -480,16 +494,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             guard !wanted.isEmpty else { return false }
             work(on: Self.icons(of: wanted), at: point, slime) { [weak self] in
                 if wanted.allSatisfy(Packer.isArchive) {
+                    self?.downloads?.overlook(for: 15)
                     let worked: Void? = try? await Packer.unpack(wanted)
                     return self?.speech.unpacked(worked != nil)
                 }
-                return self?.speech.packed(try? await Packer.pack(wanted))
+                let archive = try? await Packer.pack(wanted)
+                self?.downloads?.overlook(archive.map { [$0] } ?? [])
+                return self?.speech.packed(archive)
             }
             return true
         }
+        return digest(files, at: point, slime)
+    }
+
+    private func digest(_ files: [URL], at point: CGPoint, _ slime: Slime) -> Bool {
         var meals: [Stomach.Meal] = [], refusals: [Stomach.Refusal] = []
         for file in files {
-            if let refusal = refusal(for: file, slime) {
+            if let refusal = roster.slimes.contains(where: { $0 !== slime && $0.stomach.holds(file) }) ? .alreadyEaten : slime.stomach.refusal(for: file) {
                 refusals.append(refusal)
                 continue
             }
@@ -618,8 +639,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
 
     /// Sends files to the slime's folder. They are on their way at once; that they go through the
     /// slime is only for show.
-    private func send(_ files: [URL], to folder: URL, at point: CGPoint, _ slime: Slime) -> Bool {
-        let refusals = files.map { refusal(for: $0, slime) }
+    private func send(_ files: [URL], to folder: URL, at point: CGPoint, _ slime: Slime, refusals given: [Stomach.Refusal?]? = nil) -> Bool {
+        let refusals = given ?? files.map { refusal(for: $0, slime) }
         let sent = zip(files, refusals).filter { $0.1 == nil }.map(\.0)
         guard !sent.isEmpty, let pet = slime.pet else { return false }
         // However many there are, a mouthful is enough to see.
@@ -656,6 +677,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             }
         }
         if roster.slimes.contains(where: { !$0.stomach.isEmpty }) { watchDigestion() }
+    }
+
+    // MARK: - Downloads
+
+    private func watchDownloads() {
+        // `--downloads <folder>` watches another one, for this launch: to try it out.
+        let arguments = ProcessInfo.processInfo.arguments
+        let other = arguments.firstIndex(of: "--downloads").flatMap { arguments.dropFirst($0 + 1).first }.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        guard preferences.asksAboutDownloads || other != nil else {
+            downloads?.stop()
+            downloads = nil
+            arrivals.forgetAll()
+            settingsViewModel.seesDownloads = nil
+            return
+        }
+        guard downloads == nil, let folder = other ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return }
+        let watcher = DownloadWatcher(folder: folder, onArrival: { [weak self] in self?.arrived($0) },
+                                      onAccess: { [weak self] in self?.lookedIntoDownloads($0) })
+        downloads = watcher
+        watcher.start()
+    }
+
+    private func lookedIntoDownloads(_ worked: Bool) {
+        guard downloads != nil else { return }
+        settingsViewModel.seesDownloads = worked
+    }
+
+    /// New files: one of them asks about them as soon as it has nothing else to do.
+    func arrived(_ files: [URL]) {
+        arrivals.add(files)
+        askAboutArrivals()
+    }
+
+    private func askAboutArrivals() {
+        askTimer?.invalidate()
+        askTimer = nil
+        guard !arrivals.isEmpty, !roster.slimes.contains(where: { $0.pet?.isAsking == true }) else { return }
+        // Rather one with room in its stomach, in case it is to be deleted.
+        let idle = roster.slimes.filter { $0.pet?.isIdle == true }
+        guard let slime = idle.first(where: { $0.stomach.meals.count < Stomach.capacity }) ?? idle.first, let pet = slime.pet else {
+            return askLater()
+        }
+        let files = arrivals.next()
+        guard !files.isEmpty else { return }
+        let words = speech.asksAbout(files)
+        pet.ask(words.title, detail: words.detail, holding: Self.icons(of: files).first ?? nil,
+                answers: [("留着", false), ("归档", false), ("删除", true)]) { [weak self, weak slime] reply in
+            guard let self, let slime else { return }
+            if reply != .interrupted { self.arrivals.settle(files) }
+            switch reply {
+            case .answer(1): self.file(files, slime)
+            case .answer(2): self.discard(files, slime)
+            case .answer, .ignored, .interrupted: break
+            }
+            // There may be more by now.
+            self.askLater()
+        }
+    }
+
+    private func askLater() {
+        guard !arrivals.isEmpty, askTimer == nil else { return }
+        let timer = Timer(timeInterval: 2, repeats: false) { [weak self] _ in Task { @MainActor in self?.askAboutArrivals() } }
+        RunLoop.main.add(timer, forMode: .common)
+        askTimer = timer
+    }
+
+    /// Puts downloads where they are to be filed. With no folder chosen yet, that is asked for; if
+    /// none is given they stay where they are.
+    private func file(_ files: [URL], _ slime: Slime) {
+        if settingsViewModel.downloadsFolder == nil {
+            NSApp.activate(ignoringOtherApps: true)
+            guard settingsViewModel.chooseDownloadsFolder() else { return }
+        }
+        guard let folder = settingsViewModel.downloadsFolder, let pet = slime.pet else { return }
+        slime.stomach.destination = .folder(folder)
+        _ = send(files, to: folder, at: pet.scene.mouthInWindow, slime, refusals: files.map { slime.stomach.refusal(for: $0) })
+    }
+
+    /// Has downloads digested, whatever it does with files otherwise: until then they can be had back.
+    private func discard(_ files: [URL], _ slime: Slime) {
+        guard let pet = slime.pet else { return }
+        readStomachSettings(of: slime)
+        slime.stomach.destination = .trash
+        if !digest(files, at: pet.scene.mouthInWindow, slime) { pet.say(speech.refuses(slime.stomach.refusal(for: files[0]) ?? .full)) }
     }
 
     private func readStomachSettings(of slime: Slime) {
@@ -869,6 +974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     private func preferenceChanged(_ key: PetPreferences.Key) {
         if key == .soundEnabled { warmUpSounds() }
         if key == .careEnabled { habitEngine?.evaluate() }
+        if key == .asksAboutDownloads { watchDownloads() }
         guard key == .launchAtLogin else { return }
         do {
             if preferences.launchAtLogin {

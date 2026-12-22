@@ -100,6 +100,12 @@ final class PetSpeech {
         }
     }
 
+    /// Something has been downloaded.
+    func asksAbout(_ files: [URL]) -> (title: String, detail: String) {
+        guard files.count == 1 else { return ("下好了 \(files.count) 个文件，怎么办？", files.map(\.lastPathComponent).joined(separator: "、")) }
+        return (Self.one(of: ["这个下好啦，怎么办？", "叼来一个新文件～", "接住了！这个要留吗？"]), files[0].lastPathComponent)
+    }
+
     /// What it was given takes a while.
     func stillAtIt() -> String { "等我一下，还在弄～" }
 

@@ -453,6 +453,30 @@ private struct FilesPage: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            Section("下载") {
+                Toggle(isOn: $preferences.asksAboutDownloads) {
+                    Named("来了新下载就问我", "叼着探头，问你留着、归档还是删除。你不点就原样留着")
+                }
+                if preferences.asksAboutDownloads {
+                    if viewModel.seesDownloads == false {
+                        LabeledContent {
+                            Button("去打开…") {
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
+                            }
+                        } label: {
+                            Label { Named("看不到“下载”文件夹", "在系统设置里允许 Gulpy，再把上面的开关关掉重开") } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    LabeledContent {
+                        Button(viewModel.downloadsFolder == nil ? "选择…" : "更改…") { viewModel.chooseDownloadsFolder() }
+                    } label: {
+                        Named("归档到", viewModel.downloadsFolder.map { FileManager.default.displayName(atPath: $0.path) } ?? "还没选，第一次归档时会问你")
+                    }
+                }
+            }
+
             if let keepsakes = viewModel.keepsakes {
                 Section("文字和链接") {
                     LabeledContent {

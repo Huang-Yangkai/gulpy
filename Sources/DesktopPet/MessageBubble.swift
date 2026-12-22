@@ -18,6 +18,8 @@ final class MessageBubble: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private let content = NSViewController()
     private let hosting = NSHostingView(rootView: MessageText(message: ""))
+    /// The question that is up, if it is one.
+    private var questionView: NSView?
     private var dismissal: DispatchWorkItem?
     private var presentation: DispatchWorkItem?
 
@@ -81,19 +83,42 @@ final class MessageBubble: NSObject, NSPopoverDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
+    /// Puts a question up, with buttons for the answers. It stays until it is closed.
+    func ask(_ question: QuestionView, above anchor: CGRect, in view: NSView, windowLevel: NSWindow.Level) {
+        dismissal?.cancel()
+        presentation?.cancel()
+        text = question.title
+        if popover.isShown { close(animated: false) }
+        let work = DispatchWorkItem { [weak self] in
+            let hosting = ReadyHostingView(rootView: question)
+            self?.questionView = hosting
+            self?.putUp(hosting, size: hosting.fittingSize, above: anchor, in: view, windowLevel: windowLevel)
+        }
+        presentation = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
     private func present(_ message: String, above anchor: CGRect, in view: NSView,
                          windowLevel: NSWindow.Level, for duration: TimeInterval) {
-        // Only over a window that is on screen can a bubble be put up. (Not `popover.isShown`: it
-        // stays on for a good half second after the bubble has gone down, while the popover can be
-        // shown again meanwhile.)
-        guard let owner = view.window, owner.isVisible else { return }
         // The bubble is sized before it is put up. Shown around a view that does not have its size
         // yet, it does not come out where it should, or does not come out at all. A short message
         // gets a bubble that fits it on one line; a long one is wrapped, and never wider than `widest`.
         let laidOut = Self.laidOut(message)
         hosting.rootView = laidOut.view
-        hosting.frame = CGRect(origin: .zero, size: laidOut.size)
-        content.view = hosting
+        guard putUp(hosting, size: laidOut.size, above: anchor, in: view, windowLevel: windowLevel) else { return }
+        let work = DispatchWorkItem { [weak self] in self?.close() }
+        dismissal = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    @discardableResult
+    private func putUp(_ hosted: NSView, size: CGSize, above anchor: CGRect, in view: NSView, windowLevel: NSWindow.Level) -> Bool {
+        // Only over a window that is on screen can a bubble be put up. (Not `popover.isShown`: it
+        // stays on for a good half second after the bubble has gone down, while the popover can be
+        // shown again meanwhile.)
+        guard let owner = view.window, owner.isVisible else { return false }
+        hosted.frame = CGRect(origin: .zero, size: size)
+        content.view = hosted
         popover.show(relativeTo: anchor, of: view, preferredEdge: .maxY)
         isActive = true
         if let window = content.view.window {
@@ -101,9 +126,7 @@ final class MessageBubble: NSObject, NSPopoverDelegate {
             // The pet is on whatever space the user is on, and so is what it says.
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         }
-        let work = DispatchWorkItem { [weak self] in self?.close() }
-        dismissal = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+        return true
     }
 
     /// Takes the bubble down, with the system's own animation unless `animated` is false.
@@ -149,5 +172,44 @@ struct MessageText: View {
             // Just as wide as the text is on one line.
             padded.fixedSize()
         }
+    }
+}
+
+/// Its buttons work at the first click, whatever app is in front.
+final class ReadyHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// A question from the pet about something it is holding, with a button for each answer.
+struct QuestionView: View {
+    let title: String
+    let detail: String
+    let answers: [Answer]
+
+    struct Answer: Identifiable {
+        let title: String
+        var isDestructive = false
+        let act: @MainActor () -> Void
+        var id: String { title }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            HStack(spacing: 6) {
+                ForEach(answers) { answer in
+                    Button(role: answer.isDestructive ? .destructive : nil, action: answer.act) {
+                        Text(answer.title).frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.regular)
+                }
+            }
+        }
+        .frame(width: 216)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 }

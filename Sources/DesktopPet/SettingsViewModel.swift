@@ -25,14 +25,16 @@ final class SettingsViewModel {
     /// What is in its stomach.
     var meals: [Stomach.Meal] { chosen?.meals ?? [] }
     /// Asks the user for a folder. Tests bring their own.
-    var askForFolder: (URL?) -> URL? = { current in
+    var askForFolder: (URL?) -> URL? = { current in pickFolder(current, for: "喂它的文件会马上送到这里") }
+    var askForDownloadsFolder: (URL?) -> URL? = { current in pickFolder(current, for: "点“归档”的下载会送到这里") }
+    private static func pickFolder(_ current: URL?, for purpose: String) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.directoryURL = current
         panel.prompt = "选这个文件夹"
-        panel.message = "喂它的文件会马上送到这里"
+        panel.message = purpose
         return panel.runModal() == .OK ? panel.url : nil
     }
     /// What it does with files. Told to send them with no folder chosen yet, it asks for one, and
@@ -51,6 +53,20 @@ final class SettingsViewModel {
     var digestedFolder: URL? {
         preferences.digestedFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }.flatMap { Stomach.isFolder($0) ? $0 : nil }
     }
+    /// Where downloads are filed, if it is (still) there.
+    var downloadsFolder: URL? {
+        shared.downloadsFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }.flatMap { Stomach.isFolder($0) ? $0 : nil }
+    }
+    private var shared: PetPreferences { roster?.first.preferences ?? givenPreferences }
+    @discardableResult
+    func chooseDownloadsFolder() -> Bool {
+        guard let folder = askForDownloadsFolder(downloadsFolder) else { return false }
+        shared.downloadsFolderPath = folder.path
+        return true
+    }
+    /// Whether the downloads folder could be looked into; `nil` until that has been tried.
+    var seesDownloads: Bool?
+
     @discardableResult
     func chooseFolder() -> Bool {
         guard let folder = askForFolder(digestedFolder) else { return false }
