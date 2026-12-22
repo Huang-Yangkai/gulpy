@@ -44,6 +44,33 @@ Local changes to the upstream code:
   when the body is recoloured, and the body's opacity can be changed.
 - Hit testing reads a small alpha mask of the sheet instead of the full-size bitmap, and the
   full-size image is only kept for packs that use eye tracking.
+- The body can be drawn as real glass that shows the desktop behind it, bent and magnified the
+  way a lens bends it. That is not SpriteKit's doing (`Sources/DesktopPet/Glass/` is this
+  project's own code and is not derived from OceanPet): a Metal pane under the sprite view draws
+  the body from a picture of the screen, which Screen Capture Kit takes of the area around the
+  window once the user has allowed it. Two changes in the engine serve it: `PetScene` changes
+  frames itself and tells the glass the shape the body is drawn in while the pet is glass, and
+  `PetWindowController` holds the pane and starts and stops the capture. Where the window server
+  allows it, the bending is instead left to the window server itself, by a displacement map under
+  the window (`WindowServerGlass.swift`), and no picture of the screen is taken at all; the capture
+  is then only a fallback the user can turn on.
+- The sheets are loaded at the resolution the pet's size can show (`PetScene.SheetDetail`), and
+  loaded again when it changes, instead of always at the full resolution of the stored sheets. This
+  cuts the graphics memory for a small pet by several times over.
+- The pet can say things in a speech bubble over its head (`MessageBubble.swift`,
+  `PetSpeech.swift`): `PetScene.speechAnchor` says where the bubble points and
+  `PetWindowController.say` puts it up.
+- The pet answers being handled: it looks startled while carried, is dizzy after being shaken
+  hard (`ShakeCounter`), slides on along the ground when thrown, enjoys being stroked by the
+  pointer (`StrokeDetector`) and gets cross when poked too often. The visual states `carried`,
+  `dizzy`, `petted`, `annoyed` and `yawning` were added for this.
+- It blinks at moments of its own (`blinkFrame` in the manifest) instead of on the idle cycle's
+  beat, its hops and sways scale with its size, and a small pet's face is shown a little larger.
+  What it does by itself was changed: looking around, stretching, sighing and yawning instead of
+  random puzzled or talking looks, and walks that pause at the far end and often head towards the
+  pointer.
+- It keeps hours (`DayRhythm`): quieter and yawning in the evening, dozing late at night when left
+  alone. Each mood has a body shape of its own, and changing mood gives a wobble.
 - The bundled character and the tests that describe it were replaced.
 
 ### Source code license

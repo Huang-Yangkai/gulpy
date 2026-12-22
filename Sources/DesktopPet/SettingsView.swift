@@ -104,6 +104,30 @@ private struct AppearanceTab: View {
                 }
             }
 
+            if viewModel.canRefract {
+                Section("玻璃") {
+                    Toggle("折射身后的画面", isOn: $viewModel.refraction)
+                    Text("像真玻璃一样，把身后的画面放大、折射。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if viewModel.refraction, WindowServerGlass.isSupported {
+                        Toggle("改用屏幕录制来画", isOn: $preferences.glassUsesScreenCapture)
+                        Text("平时由系统直接折射身后的画面，不需要任何权限。只有玻璃显示不正常时才需要打开这一项。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if viewModel.refraction, viewModel.glassReadsTheScreen, !viewModel.screenCaptureAllowed {
+                        HStack {
+                            Text("需要“屏幕录制”权限。画面只用来画宠物本身，不会保存或上传。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("打开系统设置") { ScreenCaptureAccess.openSystemSettings() }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+
             Section("窗口") {
                 Toggle("始终置顶", isOn: $preferences.alwaysOnTop)
             }
@@ -133,6 +157,10 @@ private struct BehaviourTab: View {
         Form {
             Section("走动") {
                 Toggle("在附近走动", isOn: $preferences.roamingEnabled)
+                Toggle("跟着作息", isOn: $preferences.keepsHours)
+                Text("傍晚会打哈欠、少走动；深夜十分钟没人理它就会打盹，碰它一下就醒。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 LabeledContent("活跃程度") {
                     HStack {
@@ -150,6 +178,13 @@ private struct BehaviourTab: View {
                             .frame(width: 64, alignment: .trailing)
                     }
                 }
+            }
+
+            Section("说话") {
+                Toggle("用气泡说话", isOn: $preferences.showMessages)
+                Text("饿了、困了、该喂食的时候，它会在头顶上说话。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("声音") {

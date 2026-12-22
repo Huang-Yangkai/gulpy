@@ -106,6 +106,8 @@ enum CharacterPackComposer {
             eyeTracking: nil,
             detailsSheet: nil,
             tintBaseColor: nil,
+            glassSheet: nil,
+            lensSheet: nil,
             body: nil
         )
         let encoder = JSONEncoder()

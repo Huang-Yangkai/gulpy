@@ -120,6 +120,13 @@ final class HabitEngine {
         evaluate()
     }
 
+    /// Stroked by hand: a little happier for it, much less than for a game.
+    func pet() {
+        state.happiness = min(1.0, state.happiness + 0.04)
+        state.lastInteraction = Date()
+        evaluate()
+    }
+
     func care() {
         state.health = min(1.0, state.health + 0.3)
         state.happiness = min(1.0, state.happiness + 0.1)

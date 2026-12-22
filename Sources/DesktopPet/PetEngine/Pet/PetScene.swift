@@ -38,11 +38,47 @@ public final class PetScene: SKScene {
     /// Face, blush and highlights, riding on top of the body so that the body can be recoloured alone.
     private let details = SKSpriteNode()
     private var character: PetCharacter?
-    private var sheetURL: URL?
-    private var sheetTexture: SKTexture?
+    /// A body sheet as loaded from disk. The image is only kept while a custom colour is in use, to
+    /// recolour quickly. There are two: the whole body, and the one with only what is mirrored on
+    /// its surface, for when the body is drawn as glass (see "Glass" below).
+    private struct BodySheet {
+        let url: URL
+        var image: CGImage?
+        var texture: SKTexture?
+    }
+    private var bodySheet: BodySheet?
+    private var glassSheet: BodySheet?
     private var detailsTexture: SKTexture?
-    /// The body sheet as loaded from disk. Only kept while a custom colour is in use, to recolour quickly.
-    private var sheetSource: CGImage?
+
+    /// How much of the sheets' resolution is kept. They are drawn for the largest pet on a Retina
+    /// screen, several times over what a small pet can show; the rest would sit in graphics memory
+    /// for nothing.
+    struct SheetDetail: Equatable {
+        /// The share of the pixels that is kept, each way.
+        let kept: CGFloat
+        static let full = SheetDetail(kept: 1)
+
+        /// The steps the sheets are kept at, as a share of their pixels each way. Each leaves a frame
+        /// of the bundled sheets a whole number of pixels wide.
+        static let steps: [CGFloat] = [0.25, 0.3125, 0.375, 0.5, 0.625, 0.75, 0.875]
+
+        /// The least detail whose frames are still big enough for a frame `framePixels` device
+        /// pixels wide, `fullFramePixels` being a frame of the sheet as stored. Up to 8 % short
+        /// passes as big enough: the artwork is smooth, and measured against the best possible
+        /// scaling, a frame 7 % short is under one level of 255 from it on average.
+        static func fitting(framePixels: CGFloat, fullFramePixels: CGFloat) -> SheetDetail {
+            for kept in steps where fullFramePixels * kept >= framePixels * 0.92 {
+                return SheetDetail(kept: kept)
+            }
+            return .full
+        }
+    }
+    /// The detail the sheets are loaded at: as much as the pet's present size can show.
+    var detail = SheetDetail.full
+    /// A frame of the stored sheets, in pixels.
+    private var fullFramePixels: CGFloat = 0
+    /// The sheet the body is drawn from just now.
+    private var sheet: BodySheet? { isRefracting && glassSheet != nil ? glassSheet : bodySheet }
     /// Tells the window controller that something quick is about to move, so that it can raise the frame rate.
     public var onQuickMotion: ((TimeInterval) -> Void)?
     // Looking around: the face layer slides a little, towards the cursor when it is near, otherwise
@@ -93,6 +129,9 @@ public final class PetScene: SKScene {
     private var bodyWidth: CGFloat { sprite.size.width * CGFloat(bodyRect.width) }
     /// The body's base line in scene coordinates, with the pet standing on the ground.
     private var bodyBase: CGFloat { spriteBottomPadding + sprite.size.height * CGFloat(bodyRect.y) }
+    /// One point of movement at the normal size, at the present size: hops, sways and the like are
+    /// given in it, so that a pet twice the size hops twice as high and looks the same doing it.
+    private var motionUnit: CGFloat { size.height / PetWindow.contentSize.height }
 
     public override init(size: CGSize) {
         super.init(size: size)
@@ -106,6 +145,9 @@ public final class PetScene: SKScene {
         addChild(sprite)
         details.anchorPoint = sprite.anchorPoint
         details.position = .zero
+        // Over the body, always: the view ignores sibling order, and at the same height the two
+        // would be drawn in whatever order it pleased, now and then the body over the face.
+        details.zPosition = 1
         sprite.addChild(details)
     }
 
@@ -120,43 +162,94 @@ public final class PetScene: SKScene {
         self.character = character
         bodyRect = character.manifest.body ?? PetRect(x: 0, y: 0, width: 1, height: 1)
         frameScale = character.manifest.body.map { Self.bodyShare / CGFloat($0.height) } ?? 1
-        sheetURL = character.spriteSheetURL
         let filtering = filteringMode(for: character.manifest)
-        if let detailsURL = character.detailsSheetURL, let detailsImage = NSImage(contentsOf: detailsURL) {
-            let texture = SKTexture(image: detailsImage)
-            texture.filteringMode = filtering
-            detailsTexture = texture
-        } else {
-            detailsTexture = nil
-        }
+        fullFramePixels = image.size.width / CGFloat(character.manifest.grid.columns)
+        detail = SheetDetail.fitting(framePixels: fittedFrameSize.width * pixelsPerPoint, fullFramePixels: fullFramePixels)
+        detailsTexture = character.detailsSheetURL.flatMap { Self.sheetTexture(from: $0, detail: detail, grid: character.manifest.grid) }
+        detailsTexture?.filteringMode = filtering
         details.isHidden = detailsTexture == nil
-        sheetSource = nil
         jelly.calmDown()
         lastJellyWindowOrigin = nil
-        sheetTexture = Self.bodyTexture(from: character.spriteSheetURL, tintedTo: bodyColor,
-                                        baseHex: character.manifest.tintBaseColor, filtering: filtering, source: &sheetSource)
+        var whole = BodySheet(url: character.spriteSheetURL, image: nil, texture: nil)
+        whole.texture = Self.bodyTexture(from: whole.url, tintedTo: bodyColor, baseHex: character.manifest.tintBaseColor,
+                                        filtering: filtering, detail: detail, grid: character.manifest.grid, source: &whole.image)
+        bodySheet = whole
+        glassSheet = character.glassSheetURL.map { BodySheet(url: $0, image: nil, texture: nil) }
+        // A pet that was glass stays glass if its artwork allows, and is drawn plain if it does not.
+        let wasRefracting = isRefracting
+        isRefracting = false
         // Eye tracking redraws parts of the sheet, so only packs that use it keep the full-size image.
         sheetImage = character.manifest.eyeTracking == nil ? nil : image
         gazeTextureCache.removeAll()
         currentGaze = .center
         buildAlphaMask(from: image, grid: character.manifest.grid)
+        bodyOutlines = BodyOutlines(drawing: image, grid: character.manifest.grid)
         cellAspect = (image.size.width / CGFloat(character.manifest.grid.columns)) /
             (image.size.height / CGFloat(character.manifest.grid.rows))
         configureEyeTracking(character.manifest.eyeTracking)
         visualState = .idle
+        setRefracting(wasRefracting)
         relayout()
+    }
+
+    /// How large a frame is drawn, in points. Room under the feet for the shadow, and the same
+    /// amount of air above the head. A frame with margins around the body is drawn larger, so that
+    /// the body itself keeps its size.
+    private var fittedFrameSize: CGSize {
+        let targetHeight = (size.height - spriteBottomPadding * 2) * frameScale
+        return CGSize(width: targetHeight * cellAspect, height: targetHeight)
+    }
+
+    /// Device pixels to a point where the pet is shown: 2 on a Retina screen.
+    private var pixelsPerPoint: CGFloat {
+        let scale = view?.window?.backingScaleFactor ?? 0
+        return scale > 0 ? scale : (NSScreen.main?.backingScaleFactor ?? 2)
     }
 
     /// Fits the character to the scene's current size. Also called after the window is resized.
     public func relayout() {
-        guard character != nil, sheetTexture != nil else { return }
-        // Room under the feet for the shadow, and the same amount of air above the head. A frame
-        // with margins around the body is drawn larger, so that the body itself keeps its size.
-        let targetHeight = (size.height - spriteBottomPadding * 2) * frameScale
-        sprite.size = CGSize(width: targetHeight * cellAspect, height: targetHeight)
+        guard character != nil, sheet?.texture != nil else { return }
+        sprite.size = fittedFrameSize
         details.size = sprite.size
+        fitFace()
+        fitDetail()
         layoutShadow()
         setState(visualState)
+    }
+
+    /// How much larger than drawn the face is shown. A small pet's eyes would be a few pixels across,
+    /// too small to tell one look from another: below the normal size the face grows a little
+    /// against the body, up to a fifth larger at half the size.
+    static func faceScale(forSize relative: CGFloat) -> CGFloat {
+        min(max(1 + (1 - relative) * 0.4, 1), 1.2)
+    }
+
+    private(set) var faceScale: CGFloat = 1
+    /// Where the face is put so that it grows around its own middle rather than the feet.
+    private var faceOffset = CGPoint.zero
+
+    private func fitFace() {
+        faceScale = Self.faceScale(forSize: motionUnit)
+        details.setScale(faceScale)
+        let anchor = sprite.anchorPoint
+        let middle = CGPoint(x: (CGFloat(bodyRect.x + bodyRect.width / 2) - anchor.x) * sprite.size.width,
+                             y: (CGFloat(bodyRect.y + bodyRect.height * 0.47) - anchor.y) * sprite.size.height)
+        faceOffset = CGPoint(x: (1 - faceScale) * middle.x, y: (1 - faceScale) * middle.y)
+        details.position = faceOffset
+    }
+
+    /// Loads the sheets again at the detail the present size calls for, if that has changed.
+    private func fitDetail() {
+        guard let character else { return }
+        let wanted = SheetDetail.fitting(framePixels: sprite.size.width * pixelsPerPoint, fullFramePixels: fullFramePixels)
+        guard wanted != detail else { return }
+        detail = wanted
+        // What is loaded is of the old detail.
+        bodySheet?.image = nil
+        glassSheet?.image = nil
+        detailsTexture = character.detailsSheetURL.flatMap { Self.sheetTexture(from: $0, detail: detail, grid: character.manifest.grid) }
+        detailsTexture?.filteringMode = filteringMode(for: character.manifest)
+        reloadSheet()
     }
 
     // MARK: - Colour and opacity
@@ -172,7 +265,7 @@ public final class PetScene: SKScene {
         // is enough, and no more than about twenty a second.
         tintWork?.cancel()
         let wait = max(0, 0.05 - (CFAbsoluteTimeGetCurrent() - lastTintAt))
-        let work = DispatchWorkItem { [weak self] in self?.applyBodyColor() }
+        let work = DispatchWorkItem { [weak self] in self?.reloadSheet() }
         tintWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
@@ -184,21 +277,38 @@ public final class PetScene: SKScene {
         shadowAnchor.alpha = shadowOpacity
     }
 
-    private func applyBodyColor() {
-        guard let character, let url = sheetURL else { return }
+    /// Draws the sheet in use again, recoloured if a colour is set.
+    private func reloadSheet() {
+        guard let character, var sheet else { return }
         lastTintAt = CFAbsoluteTimeGetCurrent()
-        if bodyColor == nil { sheetSource = nil }
-        sheetTexture = Self.bodyTexture(from: url, tintedTo: bodyColor, baseHex: character.manifest.tintBaseColor,
-                                        filtering: filteringMode(for: character.manifest), source: &sheetSource)
+        sheet.texture = Self.bodyTexture(from: sheet.url, tintedTo: bodyColor, baseHex: character.manifest.tintBaseColor,
+                                         filtering: filteringMode(for: character.manifest), detail: detail,
+                                         grid: character.manifest.grid, source: &sheet.image)
+        if isRefracting, glassSheet != nil {
+            glassSheet = sheet
+        } else {
+            bodySheet = sheet
+        }
         applyFrameTextures()
     }
 
-    /// The body sheet as a texture, recoloured when the pack allows it and a colour is set.
+    /// A sheet as loaded from disk, at `detail`, as a texture.
+    private static func sheetTexture(from url: URL, detail: SheetDetail, grid: PetGrid) -> SKTexture? {
+        CGImageSourceCreateWithURL(url as CFURL, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            .map { reduced($0, to: detail, grid: grid) }
+            .map { SKTexture(cgImage: $0) }
+    }
+
+    /// A body sheet as a texture, recoloured when the pack allows it and a colour is set.
     /// `source` caches the sheet as loaded from disk, so that repeated recolouring skips the decoding.
     private static func bodyTexture(from url: URL, tintedTo color: NSColor?, baseHex: String?,
-                                    filtering: SKTextureFilteringMode, source: inout CGImage?) -> SKTexture? {
+                                    filtering: SKTextureFilteringMode, detail: SheetDetail, grid: PetGrid,
+                                    source: inout CGImage?) -> SKTexture? {
         if source == nil {
-            source = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            source = CGImageSourceCreateWithURL(url as CFURL, nil)
+                .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                .map { reduced($0, to: detail, grid: grid) }
         }
         guard let original = source else { return nil }
         var image = original
@@ -209,6 +319,22 @@ public final class PetScene: SKScene {
         let texture = SKTexture(cgImage: image)
         texture.filteringMode = filtering
         return texture
+    }
+
+    /// The image with only the share of its pixels that `detail` keeps. The frames of a sheet stay
+    /// whole pixels wide and high, so that no frame shows an edge of its neighbour's.
+    static func reduced(_ image: CGImage, to detail: SheetDetail, grid: PetGrid) -> CGImage {
+        guard detail.kept < 1 else { return image }
+        let columns = max(grid.columns, 1), rows = max(grid.rows, 1)
+        let frame = CGSize(width: (CGFloat(image.width) * detail.kept / CGFloat(columns)).rounded(),
+                           height: (CGFloat(image.height) * detail.kept / CGFloat(rows)).rounded())
+        let width = Int(max(frame.width, 1)) * columns, height = Int(max(frame.height, 1)) * rows
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              var context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? image
     }
 
     /// Recolours `image` so that the colour `baseHex` (#RRGGBB) takes the hue, saturation and brightness
@@ -242,10 +368,14 @@ public final class PetScene: SKScene {
     }
 
     public func setState(_ state: PetVisualState) {
-        guard character != nil, sheetTexture != nil else { return }
+        guard character != nil, sheet?.texture != nil else { return }
         visualState = state
         sprite.removeAllActions()
         resetSpritePose()
+        // Whatever the last look had going on its face ends with it.
+        shownCell = nil
+        eyesShutUntil = nil
+        scriptedGlance = nil
         // The shadow follows along: faint and small while carried, otherwise on the ground.
         shadowSprite.removeAction(forKey: "shadow")
         if isCarried {
@@ -282,10 +412,12 @@ public final class PetScene: SKScene {
             let cycleDuration: TimeInterval = 0.60
             let direction: CGFloat = state == .walkLeft ? -1 : 1
             let restingPosition = sprite.position
+            let hop = 5 * motionUnit
             let walkCycle = SKAction.customAction(withDuration: cycleDuration) { node, elapsedTime in
                 let pose = Self.walkPose(
                     progress: elapsedTime / CGFloat(cycleDuration),
-                    direction: direction
+                    direction: direction,
+                    hop: hop
                 )
                 node.position = CGPoint(
                     x: restingPosition.x,
@@ -305,9 +437,9 @@ public final class PetScene: SKScene {
                 .scale(to: 1, duration: 0.24),
             ])), withKey: "shadow")
         case .happy:
-            let up = SKAction.moveBy(x: 0, y: 9, duration: 0.14)
+            let up = SKAction.moveBy(x: 0, y: 9 * motionUnit, duration: 0.14)
             up.timingMode = .easeOut
-            let down = SKAction.moveBy(x: 0, y: -9, duration: 0.14)
+            let down = SKAction.moveBy(x: 0, y: -9 * motionUnit, duration: 0.14)
             down.timingMode = .easeIn
             sprite.run(.repeatForever(.sequence([up, down])), withKey: "motion")
         case .confused:
@@ -322,11 +454,12 @@ public final class PetScene: SKScene {
             ])), withKey: "motion")
         case .hungry:
             // Paws sideways at the food bowl, then waits a moment.
+            let reach = 3 * motionUnit
             let paw = SKAction.sequence([
-                .moveBy(x: 3, y: 0, duration: 0.12),
-                .moveBy(x: -3, y: 0, duration: 0.12),
-                .moveBy(x: 3, y: 0, duration: 0.12),
-                .moveBy(x: -3, y: 0, duration: 0.12),
+                .moveBy(x: reach, y: 0, duration: 0.12),
+                .moveBy(x: -reach, y: 0, duration: 0.12),
+                .moveBy(x: reach, y: 0, duration: 0.12),
+                .moveBy(x: -reach, y: 0, duration: 0.12),
                 .wait(forDuration: 0.9)
             ])
             sprite.run(.repeatForever(paw), withKey: "motion")
@@ -337,6 +470,33 @@ public final class PetScene: SKScene {
             let settle = SKAction.rotate(toAngle: 0, duration: 1.1)
             for action in [droop, swing, settle] { action.timingMode = .easeInEaseOut }
             sprite.run(.repeatForever(.sequence([droop, swing, settle])), withKey: "motion")
+        case .dizzy:
+            // Reels from side to side, slower and further than when it is puzzled.
+            let left = SKAction.rotate(toAngle: 0.07, duration: 0.42)
+            let right = SKAction.rotate(toAngle: -0.07, duration: 0.42)
+            for action in [left, right] { action.timingMode = .easeInEaseOut }
+            sprite.run(.repeatForever(.sequence([left, right])), withKey: "motion")
+        case .petted:
+            // Leans into the hand: a slow, contented squish.
+            let press = SKAction.scaleX(to: 1.035, y: 0.965, duration: 0.45)
+            let rise = SKAction.scaleX(to: 1, y: 1, duration: 0.45)
+            for action in [press, rise] { action.timingMode = .easeInEaseOut }
+            sprite.run(.repeatForever(.sequence([press, rise])), withKey: "motion")
+        case .annoyed:
+            // A huffy little shake, then it sits there puffed up.
+            let shake = SKAction.sequence([
+                .rotate(toAngle: 0.05, duration: 0.05), .rotate(toAngle: -0.05, duration: 0.1),
+                .rotate(toAngle: 0.04, duration: 0.09), .rotate(toAngle: -0.03, duration: 0.08),
+                .rotate(toAngle: 0, duration: 0.06),
+            ])
+            sprite.run(shake, withKey: "motion")
+        case .yawning:
+            // Stretches up with the yawn, and sinks back once it is out.
+            let up = SKAction.scaleX(to: 0.97, y: 1.05, duration: 0.6)
+            up.timingMode = .easeOut
+            let down = SKAction.scaleX(to: 1, y: 1, duration: 0.45)
+            down.timingMode = .easeInEaseOut
+            sprite.run(.sequence([up, .wait(forDuration: 0.5), down]), withKey: "motion")
         default:
             break
         }
@@ -345,6 +505,10 @@ public final class PetScene: SKScene {
 
     /// The body sprite: for tests and for whoever needs to look at it.
     var body: SKSpriteNode { sprite }
+
+    /// The body sheet as it is loaded just now, for tests: the same object for as long as it is not
+    /// loaded again.
+    var sheetTexture: SKTexture? { sheet?.texture }
 
     // MARK: - Ground shadow
 
@@ -426,6 +590,8 @@ public final class PetScene: SKScene {
     public func startCarry(at windowPoint: CGPoint) {
         guard !isCarried else { return }
         isCarried = true
+        shake = ShakeCounter()
+        handVelocity = .zero
         jelly.hold(at: unitPoint(forWindow: windowPoint) ?? CGPoint(x: 0.5, y: 0.6))
         sprite.removeAction(forKey: "breathing")
         if visualState == .sleepy { sprite.removeAction(forKey: "motion") }
@@ -452,8 +618,19 @@ public final class PetScene: SKScene {
         onQuickMotion?(0.5)
     }
 
-    /// Let go: it falls back onto the ground, which it lands on with a jolt.
-    public func endCarry() {
+    /// Whether it was shaken hard while it was held, the last time it was picked up: back and forth
+    /// quickly, several times running.
+    public var wasShakenHard: Bool { shake.mostTurns >= Self.dizzyingTurns }
+    /// Turns in a row, each quick on the last, that leave the pet dizzy.
+    static let dizzyingTurns = 4
+    private var shake = ShakeCounter()
+    /// How fast the hand holding the pet is moving, in points per second, smoothed over the last
+    /// few frames: how hard it is thrown when let go.
+    public private(set) var handVelocity = CGVector.zero
+
+    /// Let go: it falls back onto the ground, which it lands on with a jolt. `landed` is called once
+    /// it is down, unless it was picked up again before that.
+    public func endCarry(landed: (() -> Void)? = nil) {
         guard isCarried else { return }
         isCarried = false
         sprite.removeAction(forKey: "carry")
@@ -484,6 +661,7 @@ public final class PetScene: SKScene {
             self.jelly.settleOntoTheGround()
             self.jelly.bump(downwards: landing)
             self.onQuickMotion?(1.2)
+            landed?()
         }
         onQuickMotion?(fallTime + 1.4)
     }
@@ -501,6 +679,10 @@ public final class PetScene: SKScene {
             speed = CGVector(dx: (origin.x - previous.x) / CGFloat(step), dy: (origin.y - previous.y) / CGFloat(step))
         }
         lastJellyWindowOrigin = origin
+        if isCarried, let speed {
+            shake.add(speed, at: currentTime)
+            handVelocity = CGVector(dx: handVelocity.dx * 0.35 + speed.dx * 0.65, dy: handVelocity.dy * 0.35 + speed.dy * 0.65)
+        }
         jelly.advance(by: step, windowVelocity: speed, bodySize: sprite.size)
         applyWarp()
     }
@@ -525,6 +707,167 @@ public final class PetScene: SKScene {
         return CGPoint(
             x: (local.x + sprite.anchorPoint.x * sprite.size.width) / sprite.size.width,
             y: (local.y + sprite.anchorPoint.y * sprite.size.height) / sprite.size.height
+        )
+    }
+
+    // MARK: - Speech
+
+    /// Where a speech bubble points: a little patch just above the top of the body's head, in scene
+    /// coordinates. The bubble's tail ends at the top edge of it, a little above the head, so that
+    /// the bubble does not lie on the head's shoulders.
+    public var speechAnchor: CGRect {
+        let anchor = sprite.anchorPoint, width = sprite.size.width, height = sprite.size.height
+        let head = CGPoint(x: (bodyRect.x + bodyRect.width / 2 - anchor.x) * width,
+                            y: (bodyRect.y + bodyRect.height - anchor.y) * height)
+        let top = sprite.convert(head, to: self)
+        return CGRect(x: top.x - 15, y: top.y, width: 30, height: 6)
+    }
+
+    // MARK: - Glass
+
+    /// Whether the body is drawn as real glass that refracts the desktop behind it. The glass
+    /// itself is not drawn here but by `GlassRenderer`, in a view under this one; the scene then
+    /// draws only what is mirrored on its surface, and the face.
+    public private(set) var isRefracting = false
+    /// Called at the end of every frame, with the body in the shape it is about to be drawn in.
+    public var onFrame: (() -> Void)?
+    /// The cells of the body's present cycle, and the face's to match.
+    private var frameCells: [Int] = []
+    private var faceFrames: [SKTexture] = []
+    private var frameStartedAt: TimeInterval?
+    private var secondsPerFrame: TimeInterval = 0.24
+    /// Which frame of the cycle is on the body.
+    public private(set) var frameIndex = 0
+    /// The line round the body in each frame of the sheet, for when the system itself draws the glass.
+    private var bodyOutlines: BodyOutlines?
+
+    /// Whether the pet on screen can be drawn as glass at all: its artwork has to say how it bends light.
+    public var canRefract: Bool { character?.canRefract ?? false }
+
+    /// The pet on screen, for `GlassRenderer`, which needs the sheet that says how it bends light.
+    public var currentCharacter: PetCharacter? { character }
+
+    /// Draws the body as glass from now on, or as it is drawn in its sheet. Nothing happens for a
+    /// pet whose artwork does not allow it.
+    public func setRefracting(_ wanted: Bool) {
+        guard wanted != isRefracting, !wanted || glassSheet != nil else { return }
+        isRefracting = wanted
+        // Only the sheet in use is kept: the other is loaded afresh when it is wanted.
+        if wanted {
+            bodySheet?.texture = nil
+            bodySheet?.image = nil
+        } else {
+            glassSheet?.texture = nil
+            glassSheet?.image = nil
+        }
+        reloadSheet()
+    }
+
+    /// Puts the body back into its resting shape at once.
+    public func settleBody() {
+        jelly.calmDown()
+        applyWarp()
+    }
+
+    /// The colour of the glass: the one chosen, or the artwork's own.
+    public var glassTint: NSColor? {
+        bodyColor ?? character?.manifest.tintBaseColor.flatMap(NSColor.init(hex:))
+    }
+
+    /// What the glass needs to know to draw the body as it is now.
+    public func glassPose() -> GlassPose? {
+        guard isRefracting, let character, !frameCells.isEmpty else { return nil }
+        // The frame's bottom-left corner in the scene, and what a frame's width and height come to
+        // from there: the body may be breathing, turning or stretched at the time.
+        let anchor = sprite.anchorPoint, width = sprite.size.width, height = sprite.size.height
+        let corner = CGPoint(x: -anchor.x * width, y: -anchor.y * height)
+        let origin = sprite.convert(corner, to: self)
+        let right = sprite.convert(CGPoint(x: corner.x + width, y: corner.y), to: self)
+        let top = sprite.convert(CGPoint(x: corner.x, y: corner.y + height), to: self)
+        // The shape is read back from the sprite rather than from the soft body, so that the glass
+        // is always in the very shape the body is drawn in: at rest that is the artwork's own.
+        var grid: [SIMD4<Float>] = []
+        if let warp = sprite.warpGeometry as? SKWarpGeometryGrid {
+            for index in 0..<warp.vertexCount {
+                let drawn = warp.destPosition(at: index), resting = warp.sourcePosition(at: index)
+                grid.append(SIMD4(drawn.x, drawn.y, resting.x, resting.y))
+            }
+        } else {
+            for row in 0...jelly.rows {
+                for column in 0...jelly.columns {
+                    let x = Float(column) / Float(jelly.columns), y = Float(row) / Float(jelly.rows)
+                    grid.append(SIMD4(x, y, x, y))
+                }
+            }
+        }
+        return GlassPose(
+            grid: grid,
+            cell: currentCell,
+            origin: origin,
+            xAxis: CGVector(dx: right.x - origin.x, dy: right.y - origin.y),
+            yAxis: CGVector(dx: top.x - origin.x, dy: top.y - origin.y),
+            body: CGRect(x: bodyRect.x, y: bodyRect.y, width: bodyRect.width, height: bodyRect.height)
+        )
+    }
+
+    /// Frame points to scene points: a straight-on change of place, size and turning.
+    public struct OutlinePlacement: Equatable {
+        public let origin: CGPoint
+        public let xAxis: CGPoint
+        public let yAxis: CGPoint
+
+        public init(origin: CGPoint, xAxis: CGPoint, yAxis: CGPoint) {
+            self.origin = origin
+            self.xAxis = xAxis
+            self.yAxis = yAxis
+        }
+
+        /// Where a point of the frame is drawn.
+        public func scenePoint(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: origin.x + point.x * xAxis.x + point.y * yAxis.x,
+                    y: origin.y + point.x * xAxis.y + point.y * yAxis.y)
+        }
+    }
+
+    /// The body's outline this frame, for the system's own glass (`SystemGlassBody`) to be cut to.
+    public struct BodyOutline {
+        /// Points round the body in its present frame, as many every frame and each answering to the
+        /// one in the same place on another frame, in frame units: 0…1 from the frame's bottom-left
+        /// corner, y up. The soft body's shape is in them; the sprite's own place, turning and scale
+        /// are not, so that they only change when the frame does or the body is soft.
+        public let points: [CGPoint]
+        /// The same line drawn in from the rim by `rim`, as far as it goes, and bent by the soft body
+        /// along with `points`. Empty when no rim was asked for.
+        public let inner: [CGPoint]
+        /// Frame units to scene points, for the sprite as it is placed this very frame.
+        public let now: OutlinePlacement
+        /// The same for the sprite at rest, where `relayout` puts it: the glass's shape is laid out
+        /// by this one, and only carried along by how the two differ.
+        public let rest: OutlinePlacement
+    }
+
+    /// `rim`, in frame units of height, has the outline drawn in from the edge by that much as well.
+    public func bodyOutline(rim: CGFloat? = nil) -> BodyOutline? {
+        guard let pose = glassPose(), let outlines = bodyOutlines else { return nil }
+        let cell = currentCell
+        guard cell >= 0, cell < outlines.frames.count else { return nil }
+        let frame = fittedFrameSize
+        func carried(_ point: CGPoint) -> CGPoint {
+            BodyOutlines.moved(point, through: pose.grid, columns: jelly.columns, rows: jelly.rows)
+        }
+        let points = outlines.frames[cell].map(carried)
+        let inner = rim.map { BodyOutlines.inside(outlines.frames[cell], by: $0 * frame.height / frame.width).map(carried) } ?? []
+        // What a frame comes to at rest is taken from the window's size, not from the sprite: the
+        // sprite's own size is not still while it breathes, and the shape has to be. At rest the
+        // frame's bottom edge lies where the pet stands (`resetSpritePose`).
+        let anchor = sprite.anchorPoint
+        return BodyOutline(
+            points: points,
+            inner: inner,
+            now: OutlinePlacement(origin: pose.origin, xAxis: CGPoint(x: pose.xAxis.dx, y: pose.xAxis.dy),
+                                  yAxis: CGPoint(x: pose.yAxis.dx, y: pose.yAxis.dy)),
+            rest: OutlinePlacement(origin: CGPoint(x: size.width / 2 - anchor.x * frame.width, y: spriteBottomPadding),
+                                   xAxis: CGPoint(x: frame.width, y: 0), yAxis: CGPoint(x: 0, y: frame.height))
         )
     }
 
@@ -622,11 +965,14 @@ public final class PetScene: SKScene {
         guard !details.isHidden, let window = view?.window else { return }
         let face = window.convertPoint(toScreen: CGPoint(x: size.width / 2, y: bodyBase + bodyHeight * 0.47))
         var target = CGPoint.zero
-        if visualState == .idle || visualState == .happy || visualState == .talking || visualState == .confused
-            || visualState == .hungry || visualState == .bored {
+        if let scriptedGlance {
+            target = CGPoint(x: scriptedGlance.x * Self.lookRange.x * 1.2 * sprite.size.width,
+                             y: scriptedGlance.y * Self.lookRange.y * sprite.size.height)
+        } else if visualState == .idle || visualState == .happy || visualState == .talking || visualState == .confused
+            || visualState == .hungry || visualState == .bored || visualState == .carried || visualState == .annoyed {
             target = Self.lookOffset(cursor: cursor, face: face, bodySize: sprite.size)
         }
-        if target == .zero, visualState == .idle {
+        if target == .zero, scriptedGlance == nil, visualState == .idle {
             // Nobody nearby: every few seconds a short glance in a direction of its own.
             if currentTime >= nextGlanceAt {
                 glance = CGPoint(x: CGFloat.random(in: -1...1), y: CGFloat.random(in: -0.4...0.6))
@@ -641,13 +987,17 @@ public final class PetScene: SKScene {
         let step = lastLookUpdate.map { min(max(currentTime - $0, 0), 0.1) } ?? 1.0 / 60
         lastLookUpdate = currentTime
         let blend = CGFloat(1 - pow(0.002, step))
+        target = CGPoint(x: target.x + faceOffset.x, y: target.y + faceOffset.y)
         details.position = CGPoint(x: details.position.x + (target.x - details.position.x) * blend,
                                    y: details.position.y + (target.y - details.position.y) * blend)
     }
 
     public override func update(_ currentTime: TimeInterval) {
+        stepFrames(currentTime)
+        updateBlink(currentTime)
         updateJelly(currentTime: currentTime)
         look(currentTime: currentTime, cursor: NSEvent.mouseLocation)
+        onFrame?()
         guard eyeVisibleStates.contains(visualState.rawValue),
               eyeTrackingConfig != nil,
               let window = view?.window,
@@ -674,13 +1024,14 @@ public final class PetScene: SKScene {
         )
     }
 
-    static func walkPose(progress: CGFloat, direction: CGFloat = 1) -> PetWalkPose {
+    /// `hop` is how high it leaves the ground mid-step, in points.
+    static func walkPose(progress: CGFloat, direction: CGFloat = 1, hop: CGFloat = 5) -> PetWalkPose {
         let normalizedProgress = progress - floor(progress)
         let phase = normalizedProgress * 2 * .pi
         let stepPulse = pow(sin(phase), 2)
         return PetWalkPose(
             // Mid-step the sprite leaves the ground, so a pet drawn with a lifted frame really hops.
-            verticalOffset: stepPulse * 5.0,
+            verticalOffset: stepPulse * hop,
             rotation: sin(phase) * 0.010 * direction,
             xScale: 1 + stepPulse * 0.004,
             yScale: 1 - stepPulse * 0.003
@@ -803,7 +1154,7 @@ public final class PetScene: SKScene {
     }
 
     private func applyFrameTextures() {
-        guard let character, let sheetTexture else { return }
+        guard let character, let sheetTexture = sheet?.texture else { return }
         let frameIndices = character.manifest.frames(for: visualState)
         let usesGaze = eyeVisibleStates.contains(visualState.rawValue)
         let textures = frameIndices.compactMap { index -> SKTexture? in
@@ -825,22 +1176,169 @@ public final class PetScene: SKScene {
         let timePerFrame = max(frameDuration, 0.08)
 
         // Body and details animate in step: same cells, same timing, started in the same turn.
+        var faceTextures: [SKTexture] = []
         if let detailsTexture {
-            let detailTextures = frameIndices.compactMap { makeTexture(index: $0, manifest: character.manifest, sheet: detailsTexture) }
-            if let first = detailTextures.first {
-                details.removeAction(forKey: "frames")
-                details.texture = first
-                if detailTextures.count > 1 {
-                    details.run(.repeatForever(SKAction.animate(with: detailTextures, timePerFrame: timePerFrame, resize: false, restore: false)), withKey: "frames")
-                }
-            }
+            faceTextures = frameIndices.compactMap { makeTexture(index: $0, manifest: character.manifest, sheet: detailsTexture) }
         }
-
         sprite.removeAction(forKey: "frames")
-        sprite.texture = textures[0]
+        details.removeAction(forKey: "frames")
+        frameCells = frameIndices
+        faceFrames = faceTextures
+        secondsPerFrame = timePerFrame
+        frameStartedAt = nil
+        showFrame(0)
+
+        // Drawn as it is, SpriteKit is left to change the frames in its own time. As glass, they
+        // are changed by hand (`stepFrames`), so that the glass under the body is always of the
+        // same frame as the body.
+        guard !isRefracting else { return }
+        if faceFrames.count > 1 {
+            details.run(.repeatForever(SKAction.animate(with: faceFrames, timePerFrame: timePerFrame, resize: false, restore: false)), withKey: "frames")
+        }
         if textures.count > 1 {
             let animation = SKAction.animate(with: textures, timePerFrame: timePerFrame, resize: false, restore: false)
             sprite.run(.repeatForever(animation), withKey: "frames")
+        }
+    }
+
+    /// Puts frame number `index` of the present cycle on the body and on the face.
+    private func showFrame(_ index: Int) {
+        guard let character, let texture = sheet?.texture, !frameCells.isEmpty else { return }
+        frameIndex = ((index % frameCells.count) + frameCells.count) % frameCells.count
+        sprite.texture = makeTexture(index: currentCell, manifest: character.manifest, sheet: texture)
+        if let shownCell, let detailsTexture {
+            details.texture = makeTexture(index: shownCell, manifest: character.manifest, sheet: detailsTexture)
+        } else if !faceFrames.isEmpty {
+            details.texture = faceFrames[frameIndex % faceFrames.count]
+        }
+    }
+
+    /// The cell on the body just now: the cycle's, unless the eyes are shut for a moment.
+    private var currentCell: Int { shownCell ?? frameCells[frameIndex] }
+
+    // MARK: - Blinking
+
+    /// A cell shown in place of the cycle's: the one with the eyes shut, while they are.
+    private var shownCell: Int?
+    /// When the eyes open again, while they are shut.
+    private var eyesShutUntil: TimeInterval?
+    private var nextBlinkAt: TimeInterval?
+    /// Eyes to be shut for this long from the next frame on, asked for between frames.
+    private var eyesShutRequest: TimeInterval?
+    /// Whether the eyes are shut just now, in a blink or otherwise.
+    public var eyesAreShut: Bool { shownCell != nil }
+
+    /// Shuts the eyes for a while, as while stretching. Only a pet whose artwork has a blink can,
+    /// and only while it is idle.
+    public func shutEyes(for duration: TimeInterval) {
+        eyesShutRequest = duration
+    }
+
+    /// Opens and shuts the eyes now and then, at moments of its own rather than on a beat: every
+    /// two to six seconds, a quick blink, now and then two in a row.
+    private func updateBlink(_ now: TimeInterval) {
+        guard let blink = character?.manifest.blinkFrame, visualState == .idle, frameCells.count == 1 else {
+            eyesShutRequest = nil
+            return
+        }
+        if let request = eyesShutRequest {
+            eyesShutRequest = nil
+            shut(blink, until: now + request)
+            return
+        }
+        if let until = eyesShutUntil {
+            guard now >= until else { return }
+            eyesShutUntil = nil
+            shownCell = nil
+            showFrame(frameIndex)
+            nextBlinkAt = now + (Double.random(in: 0..<1) < 0.18 ? Double.random(in: 0.14...0.22) : Double.random(in: 2...6))
+            return
+        }
+        guard let next = nextBlinkAt else {
+            nextBlinkAt = now + Double.random(in: 1.5...4)
+            return
+        }
+        if now >= next { shut(blink, until: now + Self.blinkTime) }
+    }
+
+    /// How long the eyes stay shut in a blink.
+    static let blinkTime: TimeInterval = 0.11
+
+    private func shut(_ cell: Int, until time: TimeInterval) {
+        shownCell = cell
+        eyesShutUntil = time
+        showFrame(frameIndex)
+    }
+
+    // MARK: - Small things it does
+
+    /// The face's glance while it looks around (`lookAround`), in units of its reach; `nil` otherwise.
+    private var scriptedGlance: CGPoint?
+
+    /// Looks to one side, then the other, leaning a little each way, and back ahead.
+    public func lookAround(duration: TimeInterval = 2.4) {
+        let side: CGFloat = Bool.random() ? 1 : -1
+        let lean: CGFloat = 0.035
+        func glance(_ x: CGFloat?) -> SKAction {
+            .run { [weak self] in self?.scriptedGlance = x.map { CGPoint(x: $0, y: 0.15) } }
+        }
+        func turn(to angle: CGFloat, _ time: TimeInterval) -> SKAction {
+            let action = SKAction.rotate(toAngle: angle, duration: time)
+            action.timingMode = .easeInEaseOut
+            return action
+        }
+        let leg = max(duration - 1.05, 0.4) / 2
+        // A sway or a fidget of the present look would fight the leaning.
+        sprite.removeAction(forKey: "motion")
+        sprite.run(.sequence([
+            glance(side), turn(to: -side * lean, 0.3), .wait(forDuration: leg),
+            glance(-side), turn(to: side * lean, 0.45), .wait(forDuration: leg),
+            glance(nil), turn(to: 0, 0.3),
+        ]), withKey: "lookAround")
+    }
+
+    /// Stretches up tall with the eyes shut, holds it, and lets go with a wobble. Returns how long
+    /// it takes.
+    @discardableResult
+    public func stretch() -> TimeInterval {
+        sprite.removeAction(forKey: "breathing")
+        let up = SKAction.scaleX(to: 0.9, y: 1.13, duration: 0.55)
+        up.timingMode = .easeOut
+        let down = SKAction.scaleX(to: 1, y: 1, duration: 0.12)
+        down.timingMode = .easeIn
+        let wobble = SKAction.run { [weak self] in self?.playWobble(intensity: 0.75) }
+        sprite.run(.sequence([up, .wait(forDuration: 0.45), down, wobble]), withKey: "stretch")
+        shutEyes(for: 1.0)
+        onQuickMotion?(1.2)
+        return 2.0
+    }
+
+    /// Sinks down with a sigh and slowly rises again, for a pet that is not doing so well. Returns
+    /// how long it takes.
+    @discardableResult
+    public func sigh() -> TimeInterval {
+        sprite.removeAction(forKey: "breathing")
+        let sink = SKAction.scaleX(to: 1.06, y: 0.92, duration: 0.7)
+        let rise = SKAction.scaleX(to: 1, y: 1, duration: 0.9)
+        for action in [sink, rise] { action.timingMode = .easeInEaseOut }
+        sprite.run(.sequence([sink, .wait(forDuration: 0.3), rise]), withKey: "sigh")
+        return 1.9
+    }
+
+    /// A hand stroking over the body at `windowPoint`: it gives a little under it.
+    public func stroke(at windowPoint: CGPoint) {
+        guard let unit = unitPoint(forWindow: windowPoint) else { return }
+        jelly.poke(at: unit, strength: 1.1)
+        onQuickMotion?(1.0)
+    }
+
+    /// Moves the body and the face on to the frame their cycle has reached, if it is a new one.
+    private func stepFrames(_ currentTime: TimeInterval) {
+        guard isRefracting, frameCells.count > 1 else { return }
+        if let started = frameStartedAt {
+            showFrame(Int((currentTime - started) / secondsPerFrame))
+        } else {
+            frameStartedAt = currentTime
         }
     }
 

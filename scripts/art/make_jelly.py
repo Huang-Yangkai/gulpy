@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Draws everything visual for the default pet "果冻" (the jelly).
 
-  Sources/DesktopPet/Resources/Characters/jelly/spritesheet.png      12 poses in a 6x2 grid: the body only
+  Sources/DesktopPet/Resources/Characters/jelly/spritesheet.png      17 poses in a 6x3 grid: the body only
   Sources/DesktopPet/Resources/Characters/jelly/details.png           the same grid: face, blush and highlights
+  Sources/DesktopPet/Resources/Characters/jelly/glass.png             the same grid: the body's surface alone (highlights), for real glass
+  Sources/DesktopPet/Resources/Characters/jelly/lens.png              the same grid at half size: how each pose bends light
   Sources/DesktopPet/Resources/Characters/jelly/pet.json             which grid cells belong to which state
   Sources/DesktopPet/Resources/StatusBar/StatusBarIcon[@2x|@3x].png  menu-bar template image
   Support/AppIcon.icns                                               the app icon
@@ -10,23 +12,32 @@
 This is original artwork; none of it comes from OceanPet. The shapes are simple on purpose (one
 gradient dome and a minimal face) so that they stay clean when drawn in code.
 
-Requires python3 and rsvg-convert (Homebrew: librsvg); the app icon also needs macOS's iconutil.
+Requires python3, numpy and Pillow for the lens sheet, and rsvg-convert (Homebrew: librsvg); the
+app icon also needs macOS's iconutil.
 Run from anywhere:  python3 scripts/art/make_jelly.py
 """
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 
+import numpy as np
+from PIL import Image, ImageDraw
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 # One frame of the sheet. The artwork was designed on a 384x512 square, of which a frame keeps the
 # lower part (see CELL_TOP): the top of that square is empty and would only cost memory.
-CELL_W, CELL_H, COLS, ROWS = 384, 317, 6, 2
+CELL_W, CELL_H, COLS, ROWS = 384, 317, 6, 3
 CELL_TOP = 512 - CELL_H
 # The sheet is rasterised at 1.75x so that the largest size offered in the menu stays sharp on
 # Retina screens, even though the body is drawn small in its cell (see DRAWING_SCALE).
 SHEET_RESOLUTION = 1.75
+# The lens sheet holds smooth data (see `lens_sheet`), so half of that is enough for it.
+LENS_RESOLUTION = SHEET_RESOLUTION / 2
+LENS_CELL_W, LENS_CELL_H = round(CELL_W * LENS_RESOLUTION), round(CELL_H * LENS_RESOLUTION)
 
 INK = "#123B2E"          # eyes and mouth
 BLUSH = "#FF7F98"
@@ -59,8 +70,10 @@ DRAWING_SCALE = 0.8
 BASE_DROP = 20
 # The body's base, from the top of the 384x512 square, once shrunk and dropped.
 BASE_IN_SQUARE = BASE_Y * DRAWING_SCALE + BASE_Y * (1 - DRAWING_SCALE) + BASE_DROP
-PLACE = '<g transform="translate(%.1f %.1f) scale(%.1f)">%%s</g>' % (
-    BODY_CENTER[0] * (1 - DRAWING_SCALE), BASE_IN_SQUARE - BASE_Y * DRAWING_SCALE - CELL_TOP, DRAWING_SCALE)
+# The drawing's move into the cell: x and y of the move, then the scale (see `PLACE`).
+PLACE_X = BODY_CENTER[0] * (1 - DRAWING_SCALE)
+PLACE_Y = BASE_IN_SQUARE - BASE_Y * DRAWING_SCALE - CELL_TOP
+PLACE = '<g transform="translate(%.1f %.1f) scale(%.1f)">%%s</g>' % (PLACE_X, PLACE_Y, DRAWING_SCALE)
 
 # Where the body is in the cell, as fractions of the cell from its bottom-left corner.
 def body_rect():
@@ -70,7 +83,8 @@ def body_rect():
             "y": (CELL_H - (BASE_IN_SQUARE - CELL_TOP)) / CELL_H, "width": width, "height": height}
 
 STATE_FRAMES = {
-    "idle": [0] * 12 + [1],          # a blink every three seconds
+    # Blinking is left to the app, at moments of its own (see BLINK_FRAME).
+    "idle": [0],
     "talking": [2, 0, 2, 0],
     "happy": [3],
     "walkLeft": [4, 5],
@@ -79,7 +93,14 @@ STATE_FRAMES = {
     "sleepy": [9],
     "hungry": [10],
     "bored": [11],
+    "carried": [12],
+    "dizzy": [13],
+    "petted": [14],
+    "annoyed": [15],
+    "yawning": [16],
 }
+# The cell the app shows for a moment, now and then, while the pet is idle: the eyes shut.
+BLINK_FRAME = 1
 
 
 def n(v):
@@ -138,26 +159,34 @@ def inside(*parts):
     return f'<g clip-path="url(#j-clip)">{"".join(parts)}</g>'
 
 
-# The body as a material: glass with light playing on it.
-BODY_SVG = (
+# The body as a material: glass with light playing on it. It comes in two pieces. The material is
+# the glass itself: its colour, thickness and the light it focuses. The highlights are what is
+# mirrored on its surface. The app draws the material itself when it can refract the desktop behind
+# the pet (`layer="glass"` below); otherwise both are baked into the sheet.
+BODY_MATERIAL = (
     pth(BODY, "url(#j-base)")
     + inside(
         # Thickness, then the light that comes through at the bottom.
         pth(BODY, "url(#j-depth)"),
         '<ellipse cx="192" cy="419" rx="84" ry="24" fill="url(#j-caustic)"/>',
         ell(196, 430, 118, 8, "#FFFFFF", ' opacity="0.2"'),
-        # Reflections: one broad and soft, one long and bright, two small and sharp.
-        '<ellipse cx="140" cy="298" rx="74" ry="46" fill="url(#gloss)" transform="rotate(-18 140 298)"/>',
-        '<ellipse cx="122" cy="280" rx="38" ry="11" fill="url(#j-streak)" transform="rotate(-27 122 280)" opacity="0.95"/>',
-        ell(238, 266, 7.5, 6, "#FFFFFF", ' opacity="0.92"'),
-        ell(252, 260, 3.2, 2.6, "#FFFFFF", ' opacity="0.6"'),
-        # A faint second reflection on the far side, where the room is mirrored in the glass.
-        pth("M306 318 Q 330 352 322 394", "none", "#FFFFFF", 7, extra=' opacity="0.3"'),
-        # The rim: lit, then a trace of shadow so that the outline holds on light backgrounds too.
-        outline_stroke(20, "url(#j-rim)", 0.6),
-        outline_stroke(6, BODY_EDGE, 0.24),
     )
 )
+BODY_HIGHLIGHTS = inside(
+    # Reflections: one broad and soft, one long and bright, two small and sharp.
+    '<ellipse cx="140" cy="298" rx="74" ry="46" fill="url(#gloss)" transform="rotate(-18 140 298)"/>',
+    '<ellipse cx="122" cy="280" rx="38" ry="11" fill="url(#j-streak)" transform="rotate(-27 122 280)" opacity="0.95"/>',
+    ell(238, 266, 7.5, 6, "#FFFFFF", ' opacity="0.92"'),
+    ell(252, 260, 3.2, 2.6, "#FFFFFF", ' opacity="0.6"'),
+    # A faint second reflection on the far side, where the room is mirrored in the glass.
+    pth("M306 318 Q 330 352 322 394", "none", "#FFFFFF", 7, extra=' opacity="0.3"'),
+)
+# The rim: lit, then a trace of shadow so that the outline holds on light backgrounds too.
+BODY_RIM = inside(outline_stroke(20, "url(#j-rim)", 0.6))
+BODY_EDGE = inside(outline_stroke(6, BODY_EDGE, 0.24))
+BODY_SVG = BODY_MATERIAL + BODY_HIGHLIGHTS + BODY_RIM + BODY_EDGE
+# For real glass: the surface only. The rim is drawn live by the app, following the light.
+GLASS_SVG = BODY_HIGHLIGHTS + BODY_EDGE
 
 EYE_Y, EYE_L, EYE_R, EYE_RX, EYE_RY = 344.0, 156.0, 228.0, 10.5, 16.0
 MOUTH_X, MOUTH_Y = 192.0, 374.0
@@ -183,6 +212,16 @@ def eyes(kind, dx=0.0):
         return eye_open(EYE_L, dx) + eye_open(EYE_R, dx)
     if kind == "pleading":
         return eye_open(EYE_L, dx, pleading=True) + eye_open(EYE_R, dx, pleading=True)
+    if kind == "wide":     # surprised: round eyes, a little higher up
+        rx, ry = EYE_RX * 1.22, EYE_RY * 1.12
+        return "".join(ell(cx + dx, EYE_Y - 3, rx, ry, INK)
+                       + ell(cx + dx - rx * 0.32, EYE_Y - 3 - ry * 0.4, rx * 0.34, ry * 0.24, "#FFFFFF")
+                       for cx in (EYE_L, EYE_R))
+    if kind == "squeeze":  # screwed shut: > <
+        return (pth(f"M{n(EYE_L - 11 + dx)} {n(EYE_Y - 9)} L{n(EYE_L + 9 + dx)} {n(EYE_Y)} L{n(EYE_L - 11 + dx)} {n(EYE_Y + 9)}", "none", INK, 5.5)
+                + pth(f"M{n(EYE_R + 11 + dx)} {n(EYE_Y - 9)} L{n(EYE_R - 9 + dx)} {n(EYE_Y)} L{n(EYE_R + 11 + dx)} {n(EYE_Y + 9)}", "none", INK, 5.5))
+    if kind == "spiral":   # dizzy: a swirl in each eye, turning opposite ways
+        return spiral(EYE_L + dx, 1) + spiral(EYE_R + dx, -1)
     if kind == "wobble":   # confused: wide on one side, half-closed on the other
         return (ell(EYE_L, EYE_Y, EYE_RX * 1.15, EYE_RY * 1.2, INK)
                 + ell(EYE_L - 4, EYE_Y - 7, 3.2, 2.6, "#FFFFFF")
@@ -197,6 +236,16 @@ def eyes(kind, dx=0.0):
                 "none", INK, sw)
             + pth(f"M{n(EYE_R + x1 + dx)} {n(EYE_Y + y1)} Q{n(EYE_R + dx)} {n(EYE_Y + bend)} {n(EYE_R + x2 + dx)} {n(EYE_Y + y2)}",
                   "none", INK, sw))
+
+
+def spiral(cx, turn, radius=16.0, turns=2.25, steps=60):
+    points = []
+    for i in range(steps + 1):
+        t = i / steps
+        angle = turn * t * turns * 2 * math.pi
+        points.append((cx + radius * t * math.cos(angle), EYE_Y + radius * t * math.sin(angle)))
+    d = "M" + " L".join(f"{n(x)} {n(y)}" for x, y in points)
+    return pth(d, "none", INK, 4.6)
 
 
 def half_lid(cx):
@@ -215,6 +264,10 @@ def mouth(kind, dx=0.0):
         return ell(x, y + 3, 5.5, 6.5, INK)
     if kind == "flat":
         return pth(f"M{n(x - w / 2 + 3)} {n(y + 3)} L{n(x + w / 2 - 3)} {n(y + 3)}", "none", INK, 5.5)
+    if kind == "pout":     # cheeks puffed, lips pushed out
+        return pth(f"M{n(x - 9)} {n(y + 6)} Q{n(x)} {n(y - 4)} {n(x + 9)} {n(y + 6)}", "none", INK, 5.5)
+    if kind == "yawn":     # wide open, a tall oval
+        return ell(x, y + 9, 13, 18, INK) + ell(x, y + 18, 8, 7, "#E8707F")
     if kind == "wavy":
         return pth(f"M{n(x - w / 2 - 2)} {n(y + 1)} q{n(w / 4)} -7 {n(w / 2)} 0 q{n(w / 4)} 7 {n(w / 2)} 0", "none", INK, 5.5)
     raise ValueError(kind)
@@ -232,6 +285,13 @@ def floating_marks(expr):
             h = size / 2
             return pth(f"M{n(cx - h)} {n(cy - h)} h{size} l{-size} {size} h{size}", "none", INK, sw, extra=' opacity="0.7"')
         return zed(316, 208, 24, 6.5) + zed(344, 184, 16, 5.5)
+    if expr == "annoyed":
+        # The cross-shaped vein of a cartoon temper, in four short arcs.
+        cx, cy, r = 306, 226, 15
+        arcs = "".join(pth(f"M{n(cx + a * 5)} {n(cy + b * r)} Q{n(cx + a * 5)} {n(cy + b * 5)} {n(cx + a * r)} {n(cy + b * 5)}",
+                           "none", "#E2475C", 6.5)
+                       for a, b in ((1, 1), (-1, 1), (1, -1), (-1, -1)))
+        return arcs
     if expr == "confused":
         cx, cy = 318, 204
         return pth(f"M{n(cx - 9)} {n(cy - 9)} a9 9 0 1 1 11 10.5 q-2 2.2 -2 7", "none", INK, 6.5, extra=' opacity="0.75"') \
@@ -248,6 +308,11 @@ FACES = {
     "sleepy": ("sleepy", "small"),
     "hungry": ("pleading", "wavy"),
     "bored": ("half", "flat"),
+    "surprised": ("wide", "small"),
+    "dizzy": ("spiral", "wavy"),
+    "petted": ("happy", "smile"),
+    "annoyed": ("squeeze", "pout"),
+    "yawning": ("blink", "yawn"),
 }
 
 
@@ -257,7 +322,7 @@ def face(expr, look=0.0):
         e = half_lid(EYE_L + look) + half_lid(EYE_R + look)
     else:
         e = eyes(eyes_kind, look)
-    return e + mouth(mouth_kind, look * 0.7) + blush(0.65 if expr == "happy" else 0.5)
+    return e + mouth(mouth_kind, look * 0.7) + blush({"happy": 0.65, "petted": 0.9, "annoyed": 0.95}.get(expr, 0.5))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -266,20 +331,23 @@ def face(expr, look=0.0):
 
 def jelly(expr="idle", squash=(1.0, 1.0), lift=0.0, look=0.0, layer="all"):
     """One pose. `squash` stretches the body around its base, `lift` raises it off the ground,
-    `look` slides the face sideways (negative = to the left). `layer` picks the body, the
-    details, or both."""
+    `look` slides the face sideways (negative = to the left). `layer` picks what is drawn:
+    "all", the body with its material and the face; "body" and "details", those two apart; and
+    "glass", the surface of the body alone, for when the app draws the material itself."""
     sx, sy = squash
-    s = ""
+    # The face belongs to the details alone. The sheet of "glass" is laid under them, and a face
+    # drawn into it as well would be a second face: one that does not follow the cursor.
+    has_face = layer in ("all", "details")
     inner = ""
     if layer != "details":
         # No ground shadow here: the app draws it itself, so that it can stay behind while the pet
         # hops or is picked up.
-        inner += BODY_SVG
-    if layer != "body":
+        inner += GLASS_SVG if layer == "glass" else BODY_SVG
+    if has_face:
         inner += face(expr, look)
-    s += (f'<g transform="translate(192 {n(BASE_Y - lift)}) scale({sx:.3f} {sy:.3f}) translate(-192 -440)">'
-          + inner + "</g>")
-    if layer != "body":
+    s = (f'<g transform="translate(192 {n(BASE_Y - lift)}) scale({sx:.3f} {sy:.3f}) translate(-192 -440)">'
+         + inner + "</g>")
+    if has_face:
         s += floating_marks(expr)
     return PLACE % s
 
@@ -288,23 +356,167 @@ def mirror(svg):
     return f'<g transform="translate({CELL_W} 0) scale(-1 1)">{svg}</g>'
 
 
+# squash, lift and look are `jelly`'s; mirror is whether the pet faces right.
+HOP_UP = dict(squash=(0.90, 1.10), lift=18, look=-7)
+HOP_DOWN = dict(squash=(1.10, 0.90), look=-7)
+POSES = [
+    (dict(expr="idle"), False), (dict(expr="blink"), False), (dict(expr="talking"), False),
+    (dict(expr="happy", squash=(0.96, 1.05)), False),        # perked up
+    (dict(expr="idle", **HOP_UP), False), (dict(expr="idle", **HOP_DOWN), False),
+    (dict(expr="idle", **HOP_UP), True), (dict(expr="idle", **HOP_DOWN), True),
+    (dict(expr="confused"), False),
+    (dict(expr="sleepy", squash=(1.12, 0.85)), False),       # melting into a puddle
+    (dict(expr="hungry", squash=(0.94, 0.93)), False),       # gone a little flat and thin
+    (dict(expr="bored", squash=(1.07, 0.92)), False),        # slumped
+    # Picked up; spun round until dizzy; stroked, and pressed a little flatter by the hand.
+    (dict(expr="surprised"), False), (dict(expr="dizzy"), False),
+    (dict(expr="petted", squash=(1.05, 0.95)), False),
+    # Poked once too often: puffed up. A yawn: stretched up tall.
+    (dict(expr="annoyed", squash=(1.06, 0.96)), False), (dict(expr="yawning", squash=(0.95, 1.07)), False),
+]
+
+
 def sheet_svg(layer="all"):
-    hop_up = dict(squash=(0.90, 1.10), lift=18, look=-7)
-    hop_down = dict(squash=(1.10, 0.90), look=-7)
-    poses = [
-        jelly("idle", layer=layer), jelly("blink", layer=layer), jelly("talking", layer=layer),
-        jelly("happy", layer=layer),
-        jelly("idle", layer=layer, **hop_up), jelly("idle", layer=layer, **hop_down),
-        mirror(jelly("idle", layer=layer, **hop_up)), mirror(jelly("idle", layer=layer, **hop_down)),
-        jelly("confused", layer=layer), jelly("sleepy", layer=layer), jelly("hungry", layer=layer),
-        jelly("bored", layer=layer, squash=(1.04, 0.96)),
-    ]
     cells = "".join(
-        f'<g transform="translate({i % COLS * CELL_W} {i // COLS * CELL_H})">{pose}</g>'
-        for i, pose in enumerate(poses)
+        f'<g transform="translate({i % COLS * CELL_W} {i // COLS * CELL_H})">'
+        + (mirror(jelly(layer=layer, **pose)) if flipped else jelly(layer=layer, **pose)) + "</g>"
+        for i, (pose, flipped) in enumerate(POSES)
     )
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{COLS * CELL_W}" height="{ROWS * CELL_H}" '
             f'viewBox="0 0 {COLS * CELL_W} {ROWS * CELL_H}"><defs>{DEFS}</defs>{cells}</svg>')
+
+
+# ----------------------------------------------------------------------------------------------
+# Lens sheet
+# ----------------------------------------------------------------------------------------------
+
+# How wide the rounded rim of the glass is, in pixels of a 384x317 cell: the glass has no thickness
+# at the edge of the body and its full thickness this far in.
+RIM = 42.0
+# The lens sheet stores how fast the glass thickens towards the middle (see below). Its steepest
+# value is 1.5 * LENS_CELL_W / (RIM * LENS_RESOLUTION); the stored byte is 128 + value * LENS_SCALE_UP.
+LENS_SCALE_UP = 64.0
+
+
+def outline_points(curve_steps=40):
+    """The body's outline as a closed polyline in the drawing's own coordinates."""
+    tokens = re.findall(r"[MCLZ]|-?\d+(?:\.\d+)?", BODY)
+    points, command, index = [], None, 0
+    current = start = np.zeros(2)
+    while index < len(tokens):
+        if tokens[index].isalpha():
+            command, index = tokens[index], index + 1
+            if command == "Z":
+                continue
+        if command == "M":
+            current = np.array([float(tokens[index]), float(tokens[index + 1])])
+            index += 2
+            start, command = current, "L"
+            points.append(current)
+        elif command == "L":
+            current = np.array([float(tokens[index]), float(tokens[index + 1])])
+            index += 2
+            points.append(current)
+        elif command == "C":
+            control = np.array([float(v) for v in tokens[index:index + 6]]).reshape(3, 2)
+            index += 6
+            for t in np.linspace(0, 1, curve_steps)[1:]:
+                points.append((1 - t) ** 3 * current + 3 * (1 - t) ** 2 * t * control[0]
+                              + 3 * (1 - t) * t * t * control[1] + t ** 3 * control[2])
+            current = control[2]
+    return np.array(points + [start])
+
+
+def to_cell(points, squash=(1.0, 1.0), lift=0.0, flipped=False):
+    """Where points of the drawing land in a cell, in pixels from the cell's top-left corner.
+    The same moves as `jelly` and `PLACE` make."""
+    sx, sy = squash
+    x = BODY_CENTER[0] + sx * (points[:, 0] - BODY_CENTER[0])
+    y = (BASE_Y - lift) + sy * (points[:, 1] - BASE_Y)
+    x, y = PLACE_X + DRAWING_SCALE * x, PLACE_Y + DRAWING_SCALE * y
+    if flipped:
+        x = CELL_W - x
+    return np.stack([x / CELL_W * LENS_CELL_W, y / CELL_H * LENS_CELL_H], axis=1)
+
+
+def gaussian_blur(array, sigma=2.0, radius=5):
+    """Blurs a float array with a Gaussian, keeping its size (Pillow's blur works on bytes only)."""
+    offsets = np.arange(-radius, radius + 1)
+    weights = np.exp(-0.5 * (offsets / sigma) ** 2)
+    weights /= weights.sum()
+    height, width = array.shape
+    blurred = np.zeros((height, width))
+    for offset, weight in zip(offsets, weights):        # blur rows into columns
+        blurred += weight * np.pad(array, radius, mode="edge")[radius:radius + height, radius + offset:radius + offset + width]
+    array, blurred = blurred, np.zeros((height, width))
+    for offset, weight in zip(offsets, weights):        # blur columns into rows
+        blurred += weight * np.pad(array, radius, mode="edge")[radius + offset:radius + offset + height, radius:radius + width]
+    return blurred
+
+
+def lens_cell(pose, flipped):
+    """One cell of the lens sheet, as floats from 0 to 1.
+
+    R, G: how fast the glass thickens from this point towards the middle of the body, in cell units
+          for each cell unit gone (x to the right, y up). Zero in the middle, where it is as thick
+          as it gets, and at the rim, where it starts.
+    B:   how close to the rim the point is: 1 at the rim, 0 further in than RIM.
+    A:   how much of the point the body covers.
+    """
+    outline = to_cell(outline_points(), **{k: v for k, v in pose.items() if k in ("squash", "lift")}, flipped=flipped)
+    # Coverage from a fourfold oversampled fill, averaged down.
+    fine = Image.new("L", (LENS_CELL_W * 4, LENS_CELL_H * 4), 0)
+    ImageDraw.Draw(fine).polygon([tuple(p) for p in outline * 4], fill=255)
+    coverage = np.asarray(fine.resize((LENS_CELL_W, LENS_CELL_H), Image.BOX), dtype=np.float64) / 255
+
+    rim = RIM * LENS_RESOLUTION
+    low = np.fmax(np.floor(outline.min(axis=0) - rim - 6), 0).astype(int)
+    high = np.fmin(np.ceil(outline.max(axis=0) + rim + 6), [LENS_CELL_W, LENS_CELL_H]).astype(int)
+    xs, ys = np.arange(low[0], high[0]) + 0.5, np.arange(low[1], high[1]) + 0.5
+    sample = np.stack(np.meshgrid(xs, ys), axis=-1).reshape(-1, 2)
+
+    # Distance to the outline, for every sample near it.
+    best = np.full(len(sample), np.inf)
+    for first in range(0, len(outline), 48):
+        a, b = outline[first:first + 48], np.roll(outline, -1, axis=0)[first:first + 48]
+        ab = b - a
+        along = np.clip(((sample @ ab.T) - (a * ab).sum(axis=1)) / np.maximum((ab * ab).sum(axis=1), 1e-9), 0, 1)
+        close = a[np.newaxis, :, :] + along[:, :, np.newaxis] * ab[np.newaxis, :, :]
+        distance = ((sample[:, np.newaxis, :] - close) ** 2).sum(axis=2)
+        best = np.minimum(best, distance.min(axis=1))
+
+    inside = coverage[low[1]:high[1], low[0]:high[0]].reshape(-1) >= 0.5
+    # How far into the rim each point is, measured from the edge and negative outside the body.
+    # It is smoothed before being differentiated: the raw distance has kinks where the nearest
+    # point of the outline jumps, e.g. from the base to a corner, which would show as a crease.
+    depth = np.sqrt(best).reshape(high[1] - low[1], high[0] - low[0]) / rim
+    phi = np.where(coverage[low[1]:high[1], low[0]:high[0]] >= 0.5, depth, -depth).astype(np.float32)
+    smoothed = gaussian_blur(phi)
+    # The gradient points away from the edge, towards the middle.
+    inward_y, inward_x = np.gradient(smoothed)
+    phi = np.clip(phi, 0, 1)
+    slope = 6 * phi * (1 - phi)                 # how fast the thickness grows there
+    band = np.zeros((high[1] - low[1], high[0] - low[0], 4))
+
+    def put(values, channel):
+        band.reshape(-1, 4)[:, channel] = values.reshape(-1)
+
+    # So light bends towards the thick middle; cell y goes up.
+    put(0.5 + slope * inward_x * LENS_CELL_W / LENS_SCALE_UP, 0)
+    put(0.5 - slope * inward_y * LENS_CELL_H / LENS_SCALE_UP, 1)
+    put(1 - phi, 2)
+    put(coverage[low[1]:high[1], low[0]:high[0]], 3)
+
+    cell = np.zeros((LENS_CELL_H, LENS_CELL_W, 4))
+    cell[low[1]:high[1], low[0]:high[0]] = band
+    return cell
+
+
+def lens_sheet():
+    cells = [lens_cell(pose, flipped) for pose, flipped in POSES]
+    cells += [np.zeros_like(cells[0])] * (COLS * ROWS - len(cells))
+    rows = [np.concatenate(cells[row * COLS:(row + 1) * COLS], axis=1) for row in range(ROWS)]
+    return (np.concatenate(rows, axis=0) * 255 + 0.5).astype(np.uint8)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -370,16 +582,23 @@ def build():
     sheet_size = dict(width=int(COLS * CELL_W * SHEET_RESOLUTION), height=int(ROWS * CELL_H * SHEET_RESOLUTION))
     write(os.path.join(pet_dir, "spritesheet.png"), sheet_svg(layer="body"), **sheet_size)
     write(os.path.join(pet_dir, "details.png"), sheet_svg(layer="details"), **sheet_size)
+    write(os.path.join(pet_dir, "glass.png"), sheet_svg(layer="glass"), **sheet_size)
+    lens_path = os.path.join(pet_dir, "lens.png")
+    Image.fromarray(lens_sheet()).save(lens_path, optimize=True)
+    print("wrote", os.path.relpath(lens_path, ROOT))
     manifest = {
         "id": "jelly",
         "displayName": "果冻",
         "spriteSheet": "spritesheet.png",
         "detailsSheet": "details.png",
+        "glassSheet": "glass.png",
+        "lensSheet": "lens.png",
         "tintBaseColor": TINT_BASE_COLOR,
         "body": body_rect(),
         "pixelArt": False,
         "grid": {"columns": COLS, "rows": ROWS},
         "stateFrames": STATE_FRAMES,
+        "blinkFrame": BLINK_FRAME,
         "frameDuration": 0.24,
         "walkFrameDuration": 0.30,
     }

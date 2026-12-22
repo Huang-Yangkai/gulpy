@@ -22,7 +22,7 @@ extension Cartoonizing {
 final class Cartoonizer: Cartoonizing {
     private let session: URLSession
     private var cloudEndpoint: URL?
-    private let context = CIContext()
+    private var context: CIContext { .photoWork }
 
     init(session: URLSession? = nil, cloudEndpoint: URL? = nil) {
         let config = URLSessionConfiguration.default

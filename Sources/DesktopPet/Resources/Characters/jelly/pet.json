@@ -3,6 +3,8 @@
   "displayName": "果冻",
   "spriteSheet": "spritesheet.png",
   "detailsSheet": "details.png",
+  "glassSheet": "glass.png",
+  "lensSheet": "lens.png",
   "tintBaseColor": "#7CE6BB",
   "body": {
     "x": 0.18333333333333332,
@@ -13,23 +15,11 @@
   "pixelArt": false,
   "grid": {
     "columns": 6,
-    "rows": 2
+    "rows": 3
   },
   "stateFrames": {
     "idle": [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      1
+      0
     ],
     "talking": [
       2,
@@ -59,8 +49,24 @@
     ],
     "bored": [
       11
+    ],
+    "carried": [
+      12
+    ],
+    "dizzy": [
+      13
+    ],
+    "petted": [
+      14
+    ],
+    "annoyed": [
+      15
+    ],
+    "yawning": [
+      16
     ]
   },
+  "blinkFrame": 1,
   "frameDuration": 0.24,
   "walkFrameDuration": 0.3
 }

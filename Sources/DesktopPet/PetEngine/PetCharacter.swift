@@ -2,8 +2,10 @@ import AppKit
 import Foundation
 
 // Derived from OceanPet (MIT); see THIRD_PARTY_NOTICES.md.
-// Local changes: chat-only fields (persona, spoken name, wake words) were removed and the
-// visual states `hungry` and `bored` were added for the habit system.
+// Local changes: chat-only fields (persona, spoken name, wake words) were removed; the visual
+// states `hungry` and `bored` were added for the habit system, and `carried`, `dizzy`, `petted`,
+// `annoyed` and `yawning` for being handled and for the time of day; so were `blinkFrame` and the
+// sheets for drawing the body as real glass (`glassSheet`, `lensSheet`).
 
 public struct PetGrid: Codable, Equatable {
     public let columns: Int
@@ -49,10 +51,19 @@ public struct PetManifest: Codable, Equatable, Identifiable {
     public let detailsSheet: String?
     /// The body's typical colour, as #RRGGBB. Packs that state it can be recoloured at runtime.
     public let tintBaseColor: String?
+    /// Two more sheets on the same grid, for pets drawn as real glass (see `GlassRenderer`).
+    /// `glassSheet` is the body without its material, only what is mirrored on its surface, and
+    /// `lensSheet` says how each frame bends light. A pack that has both can refract the desktop
+    /// behind it. Optional.
+    public let glassSheet: String?
+    public let lensSheet: String?
     /// Where the pet's body is inside one frame, as fractions of the frame counted from its
     /// bottom-left corner. The app fits this box, not the whole frame, into the window, so that
     /// artwork may leave empty space around the pet for it to move in. Optional.
     public let body: PetRect?
+    /// A cell with the eyes shut, shown for a moment now and then while the pet is idle, at
+    /// moments of the app's choosing rather than on a fixed beat. Optional.
+    public var blinkFrame: Int? = nil
 
     /// Cells to play for a state. A pack without art for a state falls back to its idle cells.
     public func frames(for state: PetVisualState) -> [Int] {
@@ -75,6 +86,13 @@ public enum PetVisualState: String, Codable, CaseIterable {
     case sleepy
     case hungry
     case bored
+    // Added here for being handled: held up in the air, spun round until dizzy, and stroked.
+    case carried
+    case dizzy
+    case petted
+    // Poked once too often, and a yawn.
+    case annoyed
+    case yawning
 }
 
 public struct PetCharacter: Identifiable, Equatable {
@@ -87,6 +105,14 @@ public struct PetCharacter: Identifiable, Equatable {
     public var detailsSheetURL: URL? {
         manifest.detailsSheet.map { directoryURL.appendingPathComponent($0) }
     }
+    public var glassSheetURL: URL? {
+        manifest.glassSheet.map { directoryURL.appendingPathComponent($0) }
+    }
+    public var lensSheetURL: URL? {
+        manifest.lensSheet.map { directoryURL.appendingPathComponent($0) }
+    }
+    /// Whether the body can be drawn as real glass: it takes both of the extra sheets.
+    public var canRefract: Bool { glassSheetURL != nil && lensSheetURL != nil }
 
     public static func == (lhs: PetCharacter, rhs: PetCharacter) -> Bool {
         lhs.manifest == rhs.manifest && lhs.directoryURL == rhs.directoryURL

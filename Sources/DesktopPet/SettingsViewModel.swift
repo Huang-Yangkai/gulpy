@@ -39,6 +39,19 @@ final class SettingsViewModel {
     }
     /// Whether the pet on screen can have its body recoloured (packs made from photos cannot, yet).
     var canRecolorBody: Bool { activeCharacter?.manifest.tintBaseColor != nil }
+    /// Whether the pet is drawn as glass that refracts the desktop behind it.
+    var refraction: Bool {
+        get { preferences.refractionEnabled }
+        set { preferences.refractionEnabled = newValue }
+    }
+    /// Whether the pet on screen can be drawn as glass at all: its artwork has to say how it bends
+    /// light, and the Mac has to have a GPU the glass can be drawn with.
+    var canRefract: Bool { GlassRenderer.isSupported && activeCharacter?.canRefract == true }
+    /// Whether the screen may be recorded, which glass that shows the desktop takes.
+    var screenCaptureAllowed: Bool { ScreenCaptureAccess.isAllowed }
+    /// Whether the glass is drawn from a picture of the screen, and so needs that permission: when
+    /// the user asks for it, or where the window server cannot bend the picture itself.
+    var glassReadsTheScreen: Bool { preferences.glassUsesScreenCapture || !WindowServerGlass.isSupported }
     private var activeCharacter: PetCharacter? { characters.first { $0.id == selectedCharacterID } }
 
     /// The personality shown in the panel. Until the user picks one it is the pet's default,

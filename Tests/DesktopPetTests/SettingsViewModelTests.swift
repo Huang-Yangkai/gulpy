@@ -56,6 +56,18 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testTheGlassSwitchWritesThePreferenceAndIsOnlyThereWhereItCanWork() {
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        let viewModel = SettingsViewModel(preferences: preferences)
+        viewModel.reloadCharacters()
+
+        XCTAssertTrue(viewModel.canRefract, "the bundled jelly can be drawn as glass")
+        XCTAssertFalse(viewModel.refraction, "off until the user switches it on, as it takes permission")
+        viewModel.refraction = true
+        XCTAssertTrue(preferences.refractionEnabled)
+    }
+
+    @MainActor
     func testEveryCareActionHasAReaction() {
         for action in CareAction.allCases {
             XCTAssertFalse(action.title.isEmpty)

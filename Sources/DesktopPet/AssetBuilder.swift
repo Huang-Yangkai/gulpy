@@ -14,7 +14,7 @@ struct BuiltAtlas {
 }
 
 final class AssetBuilder {
-    private let context = CIContext()
+    private var context: CIContext { .photoWork }
     private let size = CGSize(width: 120, height: 120)
 
     func buildAtlas(from sourceImage: URL, outputDirectory: URL) throws -> BuiltAtlas {
@@ -71,4 +71,11 @@ final class AssetBuilder {
         let states = Array(Set(frameNames.map { String($0.split(separator: "_").first ?? "idle") })).sorted()
         return BuiltAtlas(directory: outputDirectory, frameNames: frameNames, states: states)
     }
+}
+
+extension CIContext {
+    /// The one context the work on a photo is done with (cutting the pet out, the cartoon look, the
+    /// sprite sheet). Made the first time a photo is turned into a pet rather than at launch: each
+    /// context sets up a Metal pipeline of its own, and most launches never need one.
+    static let photoWork = CIContext()
 }

@@ -21,7 +21,7 @@ struct SegmentedPet {
 }
 
 final class LocalSegmenter: LocalSegmenting {
-    private let context = CIContext()
+    private var context: CIContext { .photoWork }
 
     func segmentPet(from imageURL: URL, outputDirectory: URL) async throws -> SegmentedPet {
         guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),

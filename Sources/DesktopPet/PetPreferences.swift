@@ -32,7 +32,8 @@ public final class PetPreferences {
 
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
-             bodyColorHex, opacity, soundEnabled, soundVolume
+             bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
+             keepsHours
     }
 
     public static let scaleRange: ClosedRange<Double> = 0.5...2
@@ -90,6 +91,26 @@ public final class PetPreferences {
     public var opacity: Double {
         didSet { if opacity != oldValue { changed(.opacity) } }
     }
+    /// Whether the pet is drawn as glass that refracts the desktop behind it. Off until the user
+    /// switches it on.
+    public var refractionEnabled: Bool {
+        didSet { if refractionEnabled != oldValue { changed(.refractionEnabled) } }
+    }
+    /// Whether that glass is drawn from a picture of the screen, which takes permission to record
+    /// it, rather than by the window server, which takes none. Off: the window server's is the one
+    /// used wherever there is one; this is kept for when there is not, or should it ever misbehave.
+    public var glassUsesScreenCapture: Bool {
+        didSet { if glassUsesScreenCapture != oldValue { changed(.glassUsesScreenCapture) } }
+    }
+    /// Whether what the pet has to say is shown in a speech bubble over its head.
+    public var showMessages: Bool {
+        didSet { if showMessages != oldValue { changed(.showMessages) } }
+    }
+
+    /// Whether the pet keeps hours (see `DayRhythm`): yawning in the evening, dozing late at night.
+    public var keepsHours: Bool {
+        didSet { if keepsHours != oldValue { changed(.keepsHours) } }
+    }
 
     private let defaults: UserDefaults
     private var observers: [UUID: (Key) -> Void] = [:]
@@ -119,6 +140,10 @@ public final class PetPreferences {
         launchAtLogin = flag(.launchAtLogin) ?? false
         bodyColorHex = defaults.object(forKey: Self.defaultsKey(.bodyColorHex)) as? String
         opacity = Self.clamp(number(.opacity) ?? 1, to: Self.opacityRange)
+        refractionEnabled = flag(.refractionEnabled) ?? false
+        glassUsesScreenCapture = flag(.glassUsesScreenCapture) ?? false
+        showMessages = flag(.showMessages) ?? true
+        keepsHours = flag(.keepsHours) ?? true
     }
 
     /// Sets the size, keeping it inside `scaleRange`.
@@ -175,6 +200,10 @@ public final class PetPreferences {
         case .bodyColorHex:
             if let bodyColorHex { defaults.set(bodyColorHex, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .opacity: defaults.set(opacity, forKey: name)
+        case .refractionEnabled: defaults.set(refractionEnabled, forKey: name)
+        case .glassUsesScreenCapture: defaults.set(glassUsesScreenCapture, forKey: name)
+        case .showMessages: defaults.set(showMessages, forKey: name)
+        case .keepsHours: defaults.set(keepsHours, forKey: name)
         }
         for handler in observers.values { handler(key) }
     }

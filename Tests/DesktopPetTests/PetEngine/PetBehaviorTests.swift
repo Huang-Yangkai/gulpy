@@ -141,6 +141,9 @@ final class PetBehaviorTests: XCTestCase {
             preferences: PetPreferences(defaults: MemoryDefaults())
         )
         controller.setScale(1)
+        // From a spot with room on both sides. Where the pet starts is left over from other tests,
+        // and at the edge of the screen a window cannot grow around its middle.
+        controller.moveHome(to: CGPoint(x: 300, y: 300))
         let before = controller.window.frame
         let sprite = controller.scene.body
 
@@ -267,7 +270,7 @@ final class PetBehaviorTests: XCTestCase {
             character: try XCTUnwrap(CharacterStore().active),
             preferences: PetPreferences(defaults: MemoryDefaults())
         )
-        let view = try XCTUnwrap(controller.window.contentView as? PetSpriteView)
+        let view = controller.spriteView
         let sprite = try XCTUnwrap(controller.scene.body)
         var sounds: [PetSound] = []
         controller.onSound = { sounds.append($0) }
@@ -501,7 +504,7 @@ final class PetBehaviorTests: XCTestCase {
         // Where the artwork used to have its shadow: just under the body, in the first cell.
         let sheet = try XCTUnwrap(CGImageSourceCreateWithURL(jelly.spriteSheetURL as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
         let baseFromTheTop = CGFloat(1 - (jelly.manifest.body?.y ?? 0.14))
-        let under = try XCTUnwrap(sheet.cropping(to: CGRect(x: CGFloat(sheet.width) / 12, y: CGFloat(sheet.height) * (baseFromTheTop + 0.035) / 2, width: 1, height: 1)))
+        let under = try XCTUnwrap(sheet.cropping(to: CGRect(x: CGFloat(sheet.width) / 12, y: CGFloat(sheet.height) * (baseFromTheTop + 0.035) / CGFloat(jelly.manifest.grid.rows), width: 1, height: 1)))
         XCTAssertEqual(Self.pixels(of: under)[0][3], 0, "nothing painted there any more")
 
         let scene = PetScene(size: PetWindow.contentSize)
@@ -633,7 +636,7 @@ final class PetBehaviorTests: XCTestCase {
             character: try XCTUnwrap(CharacterStore().active),
             preferences: PetPreferences(defaults: MemoryDefaults())
         )
-        let view = try XCTUnwrap(controller.window.contentView as? SKView)
+        let view = try XCTUnwrap(controller.spriteView as? SKView)
 
         controller.hide()
         XCTAssertTrue(view.isPaused, "nothing is on screen, so nothing should be drawn")

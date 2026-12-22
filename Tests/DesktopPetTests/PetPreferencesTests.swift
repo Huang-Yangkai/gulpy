@@ -17,6 +17,9 @@ final class PetPreferencesTests: XCTestCase {
         preferences.soundVolume = 0.3
         preferences.roamingEnabled = false
         preferences.launchAtLogin = true
+        preferences.refractionEnabled = true
+        preferences.showMessages = false
+        preferences.keepsHours = false
 
         let reloaded = PetPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.scale, 1.3)
@@ -29,6 +32,9 @@ final class PetPreferencesTests: XCTestCase {
         XCTAssertEqual(reloaded.soundVolume, 0.3)
         XCTAssertFalse(reloaded.roamingEnabled)
         XCTAssertTrue(reloaded.launchAtLogin)
+        XCTAssertTrue(reloaded.refractionEnabled)
+        XCTAssertFalse(reloaded.showMessages)
+        XCTAssertFalse(reloaded.keepsHours)
     }
 
     @MainActor
@@ -45,6 +51,9 @@ final class PetPreferencesTests: XCTestCase {
         XCTAssertEqual(preferences.soundVolume, 0.7)
         XCTAssertTrue(preferences.roamingEnabled)
         XCTAssertFalse(preferences.launchAtLogin)
+        XCTAssertFalse(preferences.refractionEnabled, "showing the desktop through the pet waits for the user to ask for it")
+        XCTAssertTrue(preferences.showMessages, "what the pet has to say is shown, until the user turns it off")
+        XCTAssertTrue(preferences.keepsHours, "it keeps hours unless told not to")
     }
 
     @MainActor

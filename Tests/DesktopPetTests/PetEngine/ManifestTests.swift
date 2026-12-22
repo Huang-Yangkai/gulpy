@@ -13,7 +13,12 @@ final class ManifestTests: XCTestCase {
         XCTAssertTrue(store.characters.contains { $0.isBundled })
         XCTAssertNotNil(NSImage(contentsOf: jelly.spriteSheetURL))
         XCTAssertEqual(jelly.manifest.displayName, "果冻")
-        XCTAssertEqual(jelly.manifest.grid, PetGrid(columns: 6, rows: 2))
+        XCTAssertEqual(jelly.manifest.grid, PetGrid(columns: 6, rows: 3))
+        XCTAssertEqual(jelly.manifest.frames(for: .idle), [0], "blinking is left to the app")
+        XCTAssertEqual(jelly.manifest.blinkFrame, 1)
+        for state in [PetVisualState.carried, .dizzy, .petted] {
+            XCTAssertNotEqual(jelly.manifest.frames(for: state), [0], "\(state) has a face of its own")
+        }
         XCTAssertEqual(jelly.manifest.usesPixelArtFiltering, false)
         XCTAssertEqual(jelly.manifest.frames(for: .walkLeft), [4, 5])
         XCTAssertEqual(jelly.manifest.frames(for: .walkRight), [6, 7])

@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import SpriteKit
+import SwiftUI
 
 // Derived from OceanPet (MIT); see THIRD_PARTY_NOTICES.md.
 // Local changes: sizes and roaming read from `PetPreferences`, frame rate follows what the pet is
@@ -13,6 +14,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     public var onMove: ((NSRect) -> Void)?
     /// Asks for a sound: a poke, being picked up, being set down. The engine does not play them.
     public var onSound: ((PetSound) -> Void)?
+    /// Something was done to the pet by hand, worth answering beyond its looks.
+    public enum Handling { case petted, dizzied, annoyed, dozedOff }
+    public var onHandled: ((Handling) -> Void)?
 
     /// The sizes offered in the menu, as multiples of the normal size.
     public static let scales: [CGFloat] = [0.75, 1, 1.25, 1.5]
@@ -24,7 +28,29 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     public let window: PetWindow
     public let scene: PetScene
     public let preferences: PetPreferences
-    private let spriteView: PetSpriteView
+    public let spriteView: PetSpriteView
+    /// Holds the sprite view and, under it, the pane the glass is drawn on.
+    let hostView = NSView()
+    /// Draws the body as glass, when it is drawn as glass.
+    lazy var glass = GlassRenderer(columns: scene.jelly.columns, rows: scene.jelly.rows)
+    private var glassView: GlassView?
+    /// Pictures of the screen behind the pet, while it is glass.
+    var backdrop: BackdropSource?
+    /// Whether those pictures are of the screen itself, which takes the user's permission.
+    private var showsScreen = true
+    /// Stands in for the setting, for trying the glass without keeping it.
+    private var refractionOverride: Bool?
+    /// Looks whether permission to record the screen has been given meanwhile.
+    private var permissionCheck: Timer?
+    /// The glass is not drawn again before this time, after drawing it took suspiciously long.
+    private var glassPausedUntil: CFAbsoluteTime = 0
+    /// Whether the screen may be recorded, and how the user is asked. The real ones are the system's;
+    /// tests bring their own, so that no system prompt is ever put up by a test.
+    var screenCaptureAllowed = { ScreenCaptureAccess.isAllowed }
+    var requestScreenCapture = { ScreenCaptureAccess.request() }
+    /// Makes the source of pictures of the screen itself. Tests put a stand-in here, so that no test
+    /// ever records the screen.
+    var makeScreenSource: (MTLDevice) -> BackdropSource = { ScreenBackdropSource(device: $0) }
     private var homeOrigin: CGPoint
     private var roamTimer: Timer?
     private var isRoaming = false
@@ -33,6 +59,32 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private var activitiesRemaining = 0
     private var roamingPaused = false
     private var isHidden = false
+    /// Watches the pointer for a hand stroking the pet.
+    private var strokes = StrokeDetector()
+    /// When hearts last rose while it was being stroked.
+    private var lastPettingHeartsAt: TimeInterval = 0
+    /// The time, for the pet's hours (see `DayRhythm`). Tests set their own.
+    var clock: () -> Date = { Date() }
+    /// When someone last did something to the pet: poked, carried, stroked or looked after it.
+    private(set) var lastTouched = Date()
+    /// What the habit engine's mood calls for, before the time of day has its say.
+    private var moodState: PetVisualState = .idle
+    /// Looks at the time now and then, for dozing off late at night.
+    private var clockTimer: Timer?
+    /// When the latest pokes came, for telling when it has had enough of them.
+    private var pokes: [TimeInterval] = []
+    /// Pokes within `pokeSpan` seconds that make it cross.
+    static let pokesToAnnoy = 6
+    static let pokeSpan: TimeInterval = 2.5
+    /// Its speed along the ground after being thrown, in points per second; `nil` when not sliding.
+    private(set) var slideSpeed: CGFloat?
+    private var lastSlideTime: TimeInterval?
+    /// Let go faster than this sideways, in points per second, it is thrown rather than set down.
+    static let throwSpeed: CGFloat = 450
+    /// While `demoPetting` runs: the real pointer is not looked at.
+    private var pointerIsMadeUp = false
+    /// Times it has to turn back, stroking, before it counts as being petted.
+    static let pettingTurns = 2
     private var displayLink: CADisplayLink?
     private var roamTarget: CGPoint?
     private var roamPosition: CGPoint?
@@ -62,13 +114,19 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         spriteView.ignoresSiblingOrder = true
         spriteView.preferredFramesPerSecond = Self.activeFrameRate
         spriteView.presentScene(scene)
+        spriteView.autoresizingMask = [.width, .height]
+        hostView.frame = NSRect(origin: .zero, size: size)
+        hostView.wantsLayer = true
+        hostView.addSubview(spriteView)
 
         let origin = Self.restoredOrigin(size: size)
         homeOrigin = origin
-        window = PetWindow(contentView: spriteView, origin: origin, size: size)
+        window = PetWindow(contentView: hostView, origin: origin, size: size)
         super.init()
         window.delegate = self
         applyAlwaysOnTop()
+        // The glass has to be drawn in the very shape the scene has put the body in this frame.
+        scene.onFrame = { [weak self] in self?.drawGlass() }
 
         // Feedback comes on the press. Waiting for mouse-up and then for the double-click
         // interval (upstream's way of telling a click from a double-click) felt like a lag of half a second.
@@ -77,11 +135,15 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             self.scene.playClickReaction(at: point)
             self.onSound?(.squish)
             self.requestActiveFrameRate(for: 0.6)
+            self.poked(at: ProcessInfo.processInfo.systemUptime)
         }
         spriteView.onPrimaryClick = { [weak self] in self?.onPrimaryClick?() }
         spriteView.onDoubleClick = { [weak self] in
-            self?.scene.playClickReaction(at: nil)
-            self?.onDoubleClick?()
+            guard let self else { return }
+            self.scene.playClickReaction(at: nil)
+            // A cross pet is in no mood for a game.
+            guard self.scene.visualState != .annoyed else { return }
+            self.onDoubleClick?()
         }
         spriteView.menuProvider = { [weak self] in self?.menuProvider?() }
         spriteView.onDragBegan = { [weak self] point in self?.beginUserDrag(at: point) }
@@ -99,10 +161,16 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         self.displayLink = displayLink
 
         self.preferences.observe { [weak self] key in self?.preferenceChanged(key) }
+        let clockTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.applyRestingState() }
+        }
+        RunLoop.main.add(clockTimer, forMode: .common)
+        self.clockTimer = clockTimer
         try scene.apply(character: character)
         // The colour has to be applied explicitly: loading a pack always starts from the artwork itself.
         scene.setBodyColor(self.preferences.bodyColor)
         scene.setOpacity(self.preferences.opacity)
+        updateRefraction()
     }
 
     public func show() {
@@ -111,15 +179,20 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         displayLink?.isPaused = false
         window.orderFrontRegardless()
         scheduleRoam(after: 2.5)
+        updateRefraction()
     }
 
     public func hide() {
         cancelRoaming()
         isHidden = true
         window.orderOut(nil)
+        systemGlassView?.isHidden = true
+        serverGlassView?.isHidden = true
         // Nothing is on screen, so there is nothing to draw or to watch for.
         spriteView.isPaused = true
         displayLink?.isPaused = true
+        backdrop?.stop()
+        bubble.close()
     }
 
     // MARK: - Size
@@ -141,9 +214,15 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         let size = Self.contentSize(for: newScale)
         window.setContentSize(size)
         window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.minY))
-        spriteView.frame = NSRect(origin: .zero, size: size)
+        hostView.frame = NSRect(origin: .zero, size: size)
+        spriteView.frame = hostView.bounds
+        glassView?.frame = hostView.bounds
+        systemGlassView?.frame = hostView.bounds
+        serverGlassView?.frame = hostView.bounds
         scene.size = size
         scene.relayout()
+        // The sheets are kept at the detail this size shows.
+        if let character = scene.currentCharacter { glass?.loadLens(from: character, kept: scene.detail.kept) }
 
         homeOrigin = window.frame.origin
         persistHomeOrigin()
@@ -163,6 +242,363 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         try scene.apply(character: character)
         // Applying a pack resets the scene to plain idle; bring the mood back.
         scene.setState(restingState)
+        updateRefraction()
+    }
+
+    // MARK: - Speech
+
+    private let bubble = MessageBubble()
+
+    /// Whether a message is up over the pet's head.
+    public var isSpeaking: Bool { bubble.isActive }
+
+    /// The pet says something in a speech bubble over its head. The bubble is the system's own, which
+    /// on macOS 26 and later is Liquid Glass. Nothing comes of it while the user has turned bubbles
+    /// off, while the pet is out of sight, or while it is on the move: a bubble stays where it was
+    /// put up, so one is taken down as soon as the pet moves.
+    public func say(_ message: String, for duration: TimeInterval? = nil) {
+        guard preferences.showMessages, !isHidden, !isRoaming, !message.isEmpty else { return }
+        bubble.show(message, above: scene.speechAnchor, in: spriteView, windowLevel: window.level, for: duration)
+    }
+
+    // MARK: - Glass
+
+    public var isRefracting: Bool { scene.isRefracting }
+
+    /// How the body is drawn while it is glass.
+    public enum GlassStyle {
+        /// The clear lens of `GlassRenderer`, bending what is behind the window by itself: the window
+        /// server does the bending (see `WindowServerGlass`), so no picture of the screen is read and
+        /// no permission is asked for. What is used wherever the window server allows it.
+        case windowServer
+        /// The same lens, over a picture of the screen behind the pet. Reading the screen takes the
+        /// user's permission to record it.
+        case lens
+        /// The system's own Liquid Glass, where there is one (macOS 26 and later). The system takes
+        /// in what is behind the window itself, so no picture of the screen is read and no
+        /// permission is asked for. The body then looks as the system's glass does, a little
+        /// smoked, rather than like a clear lens.
+        case system
+    }
+
+    /// What the system's glass is to show: the body's outline and its colour.
+    private struct SystemGlassShape: Equatable {
+        let points: [CGPoint]
+        let inner: [CGPoint]
+        let tint: NSColor?
+        let clear: Bool
+        let wash: Double
+    }
+
+    /// The colour given to the system's glass: the body's own, at `amount` of its strength. The
+    /// system takes a colour whole, which is far more than the clear body ever had of it.
+    private var systemGlassColour: NSColor? {
+        scene.glassTint.map { $0.withAlphaComponent(systemGlassTintAmount) }
+    }
+
+    /// Which glass is drawn: the lens, bent by the window server where it can be and the setting does
+    /// not ask for a picture of the screen; or whatever was asked for in `setGlassStyle`.
+    public var glassStyle: GlassStyle {
+        if let glassStyleOverride { return glassStyleOverride }
+        return preferences.glassUsesScreenCapture || !WindowServerGlass.isSupported ? .lens : .windowServer
+    }
+    /// Asked for at launch, for trying the others.
+    private var glassStyleOverride: GlassStyle?
+    // How the system's glass looks, as chosen for the pet: a rim of its clear glass about a middle
+    // that is left quite clear, half of the body's colour in the glass and a touch of it over the
+    // middle. The ordinary glass is smoked, and over the whole body the pet is a grey marble.
+    // `--system-glass …` changes them, for trying other looks.
+    /// Whether the system's glass is its clear one, which lets more of what is behind show, rather
+    /// than its ordinary one.
+    public var systemGlassIsClear = true
+    /// How much of its colour the system's glass takes: 0 none, 1 all of it.
+    public var systemGlassTintAmount: CGFloat = 0.5
+    /// How wide a rim of glass to draw round the body, as a share of the frame's height, leaving its
+    /// middle quite clear: `nil` for glass over the whole body.
+    public var systemGlassRim: CGFloat? = 0.12
+    /// Whether the system's glass is drawn as in daylight, whatever the user's appearance.
+    public var systemGlassLight = false
+    /// How much of its colour is washed over the body where the glass leaves its middle clear.
+    public var systemGlassWash: Double = 0.12
+    /// The system's glass, under the sprite view: a plain view that holds an `NSHostingView` of
+    /// `SystemGlassBody`, and that has the sprite's place, turning and scale set on its layer.
+    private var systemGlassView: NSView?
+    private var systemGlassHost: NSHostingView<AnyView>?
+    /// What the system's glass was last told, so that it is left alone while nothing changes.
+    private var systemGlassShown: SystemGlassShape?
+    /// How often the system's glass has been given a new shape. Each one has the system work the
+    /// glass out again, so while the pet only stands and breathes there should be next to none.
+    private(set) var systemGlassShapeChanges = 0
+
+    /// Whether the system's glass is what is drawn when the body is glass. Where the system has no
+    /// glass of its own, the lens is drawn whatever was asked for.
+    private var usesSystemGlass: Bool { glassStyle == .system && SystemGlass.isSupported }
+
+    /// Whether the window server bends the picture behind the glass. Where it cannot, the lens is
+    /// drawn over a picture of the screen instead.
+    private var usesWindowServerGlass: Bool {
+        glassStyle == .windowServer && WindowServerGlass.isSupported && glass?.canDrawForTheWindowServer == true
+    }
+
+    /// Whether the glass is drawn from a picture of the screen, which takes permission to record it.
+    private var readsTheScreen: Bool { !usesSystemGlass && !usesWindowServerGlass }
+
+    /// The window server's glass, under the sprite view.
+    private(set) var serverGlassView: WindowServerGlassView?
+
+    public func setGlassStyle(_ style: GlassStyle) {
+        guard style != glassStyleOverride else { return }
+        glassStyleOverride = style
+        updateRefraction()
+    }
+
+    /// How strong the glass is, its colour aside: that follows the pet's body colour.
+    public var glassLook = GlassRenderer.Look()
+
+    /// Draws the body as glass that refracts the desktop behind it, or as it is drawn in its
+    /// sheet. The first takes permission to record the screen: the first time it is switched on,
+    /// the user is asked for it here. The pictures only ever go through the pet; none is kept.
+    public func setRefraction(_ enabled: Bool) {
+        refractionOverride = nil
+        if preferences.refractionEnabled != enabled {
+            // Changing the setting brings the glass in line, and asks for permission if it is needed.
+            preferences.refractionEnabled = enabled
+        } else {
+            updateRefraction()
+        }
+    }
+
+    /// The same for this launch only, without keeping the setting (`--refraction`).
+    public func tryRefraction() {
+        refractionOverride = true
+        updateRefraction()
+    }
+
+    /// Whether the glass has a picture of the screen behind it yet.
+    public var hasBackdrop: Bool { backdrop?.picture != nil }
+
+    /// The same for trying it out, without keeping it: a test pattern stands in for the screen, so
+    /// no permission is needed (`--demo refraction`).
+    public func showPatternThroughGlass() {
+        guard let glass else { return }
+        backdrop?.stop()
+        backdrop = PatternBackdropSource(device: glass.device)
+        showsScreen = false
+        // The pattern is a picture: it is the lens that draws pictures.
+        glassStyleOverride = .lens
+        refractionOverride = true
+        updateRefraction()
+    }
+
+    /// Brings the glass in line with what is asked for and with what can be done.
+    private func updateRefraction() {
+        let asked = refractionOverride ?? preferences.refractionEnabled
+        guard asked, !isHidden, scene.canRefract, let glass, let character = scene.currentCharacter else {
+            endPermissionCheck()
+            backdrop?.stop()
+            scene.setRefracting(false)
+            // The pane keeps the last picture drawn on it until it is drawn to again, so it is put out of sight.
+            glassView?.isHidden = true
+            systemGlassView?.isHidden = true
+            serverGlassView?.isHidden = true
+            return
+        }
+        scene.setRefracting(true)
+        if usesSystemGlass {
+            serverGlassView?.isHidden = true
+            if #available(macOS 26.0, *) { showSystemGlass() }
+            return
+        }
+        systemGlassView?.isHidden = true
+        glass.loadLens(from: character, kept: scene.detail.kept)
+        if usesWindowServerGlass {
+            showWindowServerGlass(drawnBy: glass)
+            return
+        }
+        serverGlassView?.isHidden = true
+        let allowed = !showsScreen || screenCaptureAllowed()
+        if glassView == nil {
+            let view = GlassView(frame: hostView.bounds, device: glass.device)
+            view.autoresizingMask = [.width, .height]
+            hostView.addSubview(view, positioned: .below, relativeTo: spriteView)
+            glassView = view
+        }
+        glassView?.isHidden = false
+        if backdrop == nil {
+            if showsScreen {
+                backdrop = makeScreenSource(glass.device)
+            } else {
+                backdrop = PatternBackdropSource(device: glass.device)
+            }
+            backdrop?.setFrameRate(framesPerSecond)
+        }
+        if !allowed {
+            // Waiting for the user to allow it: the glass is shown, with no desktop behind it yet.
+            backdrop?.stop()
+            awaitPermission()
+        } else {
+            endPermissionCheck()
+            backdrop?.start()
+        }
+    }
+
+    /// The user may allow the screen to be recorded while the pet is running, so look once a second.
+    private func awaitPermission() {
+        guard permissionCheck == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.screenCaptureAllowed() else { return }
+                self.updateRefraction()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        permissionCheck = timer
+    }
+
+    private func endPermissionCheck() {
+        permissionCheck?.invalidate()
+        permissionCheck = nil
+    }
+
+    /// Draws the glass in the shape the scene has just put the body in.
+    private func drawGlass() {
+        guard scene.isRefracting else { return }
+        if usesSystemGlass {
+            if #available(macOS 26.0, *) { updateSystemGlass() }
+            return
+        }
+        guard let glass, let pose = scene.glassPose(), CFAbsoluteTimeGetCurrent() > glassPausedUntil else { return }
+        let started = CFAbsoluteTimeGetCurrent()
+        if usesWindowServerGlass {
+            guard let serverGlassView, !serverGlassView.isHidden else { return }
+            glass.draw(in: serverGlassView, pose: pose, look: currentLook())
+        } else {
+            guard let glassView else { return }
+            backdrop?.track(window: window)
+            glass.draw(in: glassView, pose: pose, look: currentLook(), backdrop: backdrop?.picture, window: ScreenGeometry.rect(of: window))
+        }
+        if CFAbsoluteTimeGetCurrent() - started > 0.25 {
+            // The view was not ready to be drawn, and held everything up: give it a moment.
+            glassPausedUntil = CFAbsoluteTimeGetCurrent() + 1
+        }
+    }
+
+    /// How the glass looks this frame: as set, in the pet's colour and as solid as the pet is.
+    private func currentLook() -> GlassRenderer.Look {
+        var look = glassLook
+        if let colour = scene.glassTint?.usingColorSpace(.sRGB) {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            colour.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            look.tint = SIMD3(Float(red), Float(green), Float(blue))
+        }
+        look.opacity = Float(scene.body.alpha)
+        return look
+    }
+
+    /// Puts the window server's glass under the sprite view in place of the lens over a picture.
+    private func showWindowServerGlass(drawnBy glass: GlassRenderer) {
+        // Nothing is read from the screen: there is no permission to wait for and no picture to take.
+        endPermissionCheck()
+        backdrop?.stop()
+        glassView?.isHidden = true
+        if serverGlassView == nil, let view = WindowServerGlassView(frame: hostView.bounds, device: glass.device) {
+            view.autoresizingMask = [.width, .height]
+            hostView.addSubview(view, positioned: .below, relativeTo: spriteView)
+            serverGlassView = view
+        }
+        serverGlassView?.frame = hostView.bounds
+        serverGlassView?.isHidden = false
+    }
+
+    /// Puts the system's glass under the sprite view in place of the lens, cut to the body as it is now.
+    @available(macOS 26.0, *)
+    private func showSystemGlass() {
+        // Nothing is read from the screen: there is no permission to wait for and no picture to take.
+        endPermissionCheck()
+        backdrop?.stop()
+        glassView?.isHidden = true
+        if systemGlassView == nil {
+            // The hosting view sits in a plain view of its own. What is drawn in it is carried along
+            // from frame to frame by setting that view's layer, which costs next to nothing. Giving
+            // the glass a new shape instead would have the system work it out again every frame, for
+            // the breathing alone.
+            let holder = TopDownView(frame: hostView.bounds)
+            holder.wantsLayer = true
+            holder.autoresizingMask = [.width, .height]
+            let host = NSHostingView(rootView: AnyView(SystemGlassBody(points: [], tint: nil, clear: systemGlassIsClear, inner: [], wash: 0)))
+            // It fills the window: nothing needs to ask it how large it would like to be.
+            host.sizingOptions = []
+            host.frame = holder.bounds
+            host.autoresizingMask = [.width, .height]
+            holder.addSubview(host)
+            hostView.addSubview(holder, positioned: .below, relativeTo: spriteView)
+            systemGlassView = holder
+            systemGlassHost = host
+        }
+        systemGlassView?.frame = hostView.bounds
+        systemGlassView?.isHidden = false
+        systemGlassShown = nil
+        updateSystemGlass()
+    }
+
+    /// Gives the system's glass the shape of the body's frame and of its soft body, when that is not
+    /// the shape it has; the sprite's place, turning and scale this very frame, the glass being
+    /// carried along by them; and its colour and how solid it is.
+    @available(macOS 26.0, *)
+    private func updateSystemGlass() {
+        guard let holder = systemGlassView, !holder.isHidden, let host = systemGlassHost,
+              let outline = scene.bodyOutline(rim: systemGlassRim) else { return }
+        let height = holder.bounds.height
+        // The shape of the body at rest, counted from the top as a view's points are, and no finer
+        // than a quarter of a point: a soft body is a long time trembling after it has come to rest,
+        // far below what can be seen, and every frame of that would be a new shape for the glass.
+        func laidOut(_ points: [CGPoint]) -> [CGPoint] {
+            points.map { point in
+                let at = outline.rest.scenePoint(point)
+                return CGPoint(x: (at.x * 4).rounded() / 4, y: ((height - at.y) * 4).rounded() / 4)
+            }
+        }
+        let points = laidOut(outline.points), inner = laidOut(outline.inner)
+        let shape = SystemGlassShape(points: points, inner: inner, tint: systemGlassColour, clear: systemGlassIsClear, wash: systemGlassWash)
+        if shape != systemGlassShown {
+            systemGlassShown = shape
+            systemGlassShapeChanges += 1
+            host.rootView = AnyView(SystemGlassBody(
+                points: points, tint: shape.tint.map { Color(nsColor: $0) }, clear: shape.clear, inner: inner, wash: shape.wash
+            ))
+        }
+        if let layer = holder.layer {
+            var placement = Self.placement(of: outline, height: height)
+            if !layer.isGeometryFlipped {
+                // A layer that counts from the bottom: the placement, made for one that counts from
+                // the top, has to be turned over to be the same change of place in its coordinates.
+                placement = CGAffineTransform(a: placement.a, b: -placement.b, c: -placement.c, d: placement.d,
+                                              tx: placement.tx + placement.c * height, ty: height - placement.ty - placement.d * height)
+            }
+            layer.sublayerTransform = CATransform3DMakeAffineTransform(placement)
+        }
+        // The system's glass takes its look from the appearance it is drawn in.
+        let look = systemGlassLight ? NSAppearance(named: .aqua) : nil
+        if holder.appearance?.name != look?.name { holder.appearance = look }
+        // The body's own solidity stands for the glass's.
+        if holder.alphaValue != scene.body.alpha { holder.alphaValue = scene.body.alpha }
+    }
+
+    /// How the sprite is placed this frame as against where it rests, for the layer the system's glass
+    /// is drawn on. `height` is how high the glass is: its points are counted from the top and the
+    /// scene's from the bottom.
+    nonisolated static func placement(of outline: PetScene.BodyOutline, height: CGFloat) -> CGAffineTransform {
+        func flipped(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x, y: height - point.y) }
+        func carried(_ point: CGPoint) -> CGPoint {
+            let rest = outline.rest
+            let inFrame = CGPoint(x: (point.x - rest.origin.x) / rest.xAxis.x, y: (point.y - rest.origin.y) / rest.yAxis.y)
+            return flipped(outline.now.scenePoint(inFrame))
+        }
+        let origin = carried(flipped(.zero))
+        let across = carried(flipped(CGPoint(x: 1, y: 0)))
+        let up = carried(flipped(CGPoint(x: 0, y: 1)))
+        return CGAffineTransform(a: across.x - origin.x, b: across.y - origin.y,
+                                 c: up.x - origin.x, d: up.y - origin.y, tx: origin.x, ty: origin.y)
     }
 
     public func setState(_ state: PetVisualState) {
@@ -174,23 +610,61 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     public private(set) var restingState: PetVisualState = .idle
 
     public func setRestingState(_ state: PetVisualState) {
+        moodState = state
+        applyRestingState()
+    }
+
+    /// Settles on the look to rest in, from the mood and the time of day, and takes it on.
+    func applyRestingState() {
+        let wasDozing = restingState == .sleepy && moodState != .sleepy
+        let state = DayRhythm.restingState(for: moodState, at: clock(), lastTouched: lastTouched,
+                                           enabled: preferences.keepsHours)
         guard state != restingState else { return }
         restingState = state
+        let dozesOff = state == .sleepy && moodState != .sleepy
+        if dozesOff { onHandled?(.dozedOff) }
+        // Each look has a shape of its own: going from one to the next, the body gives a wobble.
+        defer {
+            if !scene.isCarried, !isPerformingActivity, !isRoaming, !wasDozing { scene.playWobble(intensity: 0.5) }
+        }
         if state == .sleepy {
             // A sleepy pet dozes off where it stands instead of wandering about.
             // Pausing also cancels any walk in progress and returns the scene to the resting state.
             setRoamingPaused(true)
         } else {
             setRoamingPaused(false)
-            if !isRoaming && !isPerformingActivity {
+            if !isRoaming && !isPerformingActivity && !scene.isCarried {
                 scene.setState(state)
             }
         }
     }
 
+    /// Someone did something to the pet. Dozing, it wakes up, with a yawn if `yawning`.
+    func touched(yawning: Bool = false) {
+        lastTouched = clock()
+        let wasDozing = restingState == .sleepy && moodState != .sleepy
+        applyRestingState()
+        if wasDozing, yawning, restingState != .sleepy {
+            playReaction(.yawning, duration: 1.6)
+        }
+    }
+
+    /// A press on the pet. Poked too often in a row, it gets cross.
+    private func poked(at time: TimeInterval) {
+        touched(yawning: true)
+        pokes.append(time)
+        pokes.removeAll { time - $0 > Self.pokeSpan }
+        guard pokes.count >= Self.pokesToAnnoy, scene.visualState != .annoyed else { return }
+        pokes.removeAll()
+        playReaction(.annoyed, duration: 1.8)
+        onHandled?(.annoyed)
+    }
+
     /// Shows a short one-off reaction (joy after a meal, a nap, …), then returns to the resting state.
     /// A walk in progress is cut short; the pet stays where it is until its next stroll.
     public func playReaction(_ state: PetVisualState, duration: TimeInterval, effect: (symbol: String, color: NSColor)? = nil) {
+        // Being looked after wakes it; its own yawns and moods do not.
+        if state != .yawning, state != .dizzy, state != .annoyed { touched() }
         cancelRoaming()
         isPerformingActivity = true
         scene.setState(state)
@@ -234,6 +708,12 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     public func windowDidMove(_ notification: Notification) {
         onMove?(window.frame)
+        bubble.close()
+    }
+
+    public func windowDidChangeScreen(_ notification: Notification) {
+        // The pictures of the screen were of the old display.
+        (backdrop as? ScreenBackdropSource)?.restart()
     }
 
     static func boundedRoamTarget(
@@ -321,6 +801,16 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             scene.setBodyColor(preferences.bodyColor)
         case .opacity:
             scene.setOpacity(preferences.opacity)
+        case .refractionEnabled, .glassUsesScreenCapture:
+            // Only a glass drawn from a picture of the screen asks for permission to take one.
+            if preferences.refractionEnabled, showsScreen, readsTheScreen, !screenCaptureAllowed() {
+                requestScreenCapture()
+            }
+            updateRefraction()
+        case .showMessages:
+            if !preferences.showMessages { bubble.close() }
+        case .keepsHours:
+            applyRestingState()
         case .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
@@ -343,7 +833,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
 
     /// The looks that move fast enough to need every frame; everything else is slow enough at half.
-    private static let quickLooks: Set<PetVisualState> = [.walkLeft, .walkRight, .happy]
+    private static let quickLooks: Set<PetVisualState> = [.walkLeft, .walkRight, .happy, .dizzy]
 
     private func updateFrameRate() {
         let movingQuickly = isRoaming || spriteView.isPointerDown || Self.quickLooks.contains(scene.visualState)
@@ -355,6 +845,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         framesPerSecond = frameRate
         spriteView.preferredFramesPerSecond = frameRate
         displayLink?.preferredFrameRateRange = Self.frameRateRange(frameRate)
+        backdrop?.setFrameRate(frameRate)
     }
 
     private static func frameRateRange(_ frameRate: Int) -> CAFrameRateRange {
@@ -365,6 +856,11 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     private func beginUserDrag(at point: CGPoint) {
         cancelRoaming()
+        strokes.reset()
+        lastTouched = clock()
+        slideSpeed = nil
+        // Startled at being picked up; set before the lift, which a new look would cut short.
+        scene.setState(.carried)
         scene.startCarry(at: point)
         onSound?(.lift)
     }
@@ -373,12 +869,29 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         homeOrigin = window.frame.origin
         persistHomeOrigin()
         // Let go: it drops back onto the ground and lands with a wobble. The sound waits for the
-        // short fall to be over.
-        scene.endCarry()
+        // short fall to be over. Shaken hard, it is dizzy for a while after.
+        let dizzy = scene.wasShakenHard
+        // Let go on the move, it is thrown: it slides on along the ground (see `updateSlide`).
+        let thrown = scene.handVelocity.dx
+        if abs(thrown) >= Self.throwSpeed {
+            slideSpeed = min(max(thrown, -2400), 2400)
+            lastSlideTime = nil
+            requestActiveFrameRate(for: 2)
+        }
+        applyRestingState()
+        scene.endCarry { [weak self] in
+            guard let self else { return }
+            if dizzy {
+                self.playReaction(.dizzy, duration: 2.4)
+                self.onHandled?(.dizzied)
+            } else if self.slideSpeed == nil {
+                self.scene.setState(self.restingState)
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             self?.onSound?(.land)
         }
-        scheduleRoam(after: 2.5)
+        if slideSpeed == nil { scheduleRoam(after: 2.5) }
     }
 
     /// For checking what being carried looks like without a mouse: picks the pet up where a hand
@@ -406,17 +919,72 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         RunLoop.main.add(timer, forMode: .common)
     }
 
+    /// For checking what being thrown looks like without a mouse: picks the pet up, swings it
+    /// quickly towards the roomier side of the screen and lets go mid-swing.
+    public func demoThrow() {
+        guard let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
+        let way: CGFloat = window.frame.midX > visible.midX ? -1 : 1
+        beginUserDrag(at: NSPoint(x: window.frame.width / 2, y: window.frame.height * 0.62))
+        var step = 0
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self else { timer.invalidate(); return }
+                step += 1
+                // Held still a moment, then a quick swing, let go while still moving.
+                if step > 20 {
+                    self.window.setFrameOrigin(NSPoint(x: self.window.frame.minX + way * CGFloat(step - 20) * 2.5,
+                                                       y: self.window.frame.minY))
+                }
+                if step >= 32 {
+                    timer.invalidate()
+                    self.endUserDrag()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// For checking what being petted looks like without a mouse: a make-believe pointer strokes
+    /// back and forth over the middle of the body for three seconds. The same code path as a real
+    /// pointer, only the pointer's place comes from a timer.
+    public func demoPetting() {
+        pointerIsMadeUp = true
+        roamingPaused = true
+        cancelRoaming()
+        var step = 0
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self else { timer.invalidate(); return }
+                step += 1
+                let frame = self.window.frame
+                let across = sin(CGFloat(step) / 30 * 2.4 * .pi) * frame.width * 0.2
+                let pointer = CGPoint(x: frame.midX + across, y: frame.minY + frame.height * 0.35)
+                self.updatePetting(at: CACurrentMediaTime(), pointer: pointer, buttonDown: false)
+                if step >= 90 {
+                    timer.invalidate()
+                    self.pointerIsMadeUp = false
+                    self.roamingPaused = false
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     private func persistHomeOrigin() {
         UserDefaults.standard.set(homeOrigin.x, forKey: "desktoppet.position.x")
         UserDefaults.standard.set(homeOrigin.y, forKey: "desktoppet.position.y")
     }
 
     private func scheduleRoam(after delay: TimeInterval? = nil) {
+        // The timer is the one ending what it is doing just now, which goes on to schedule the
+        // next stroll itself: cancelling it would leave the pet stuck in that look.
+        guard !isPerformingActivity, slideSpeed == nil else { return }
         roamTimer?.invalidate()
         roamTimer = nil
         guard isRoamingEnabled, !roamingPaused, !isHidden, !isRoaming, !isPerformingActivity else { return }
         // The more active the pet, the sooner it starts something.
-        let interval = delay ?? max(2, Double.random(in: 4.5...10.5) / preferences.activity)
+        let interval = delay ?? max(2, Double.random(in: 4.5...10.5) / preferences.activity
+            * DayRhythm.restfulness(at: clock(), enabled: preferences.keepsHours))
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.beginActivityBurst() }
         }
@@ -436,6 +1004,12 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             return
         }
         isPerformingActivity = true
+        // Tired in the evening, it yawns now and then instead.
+        if Double.random(in: 0..<1) < DayRhythm.yawnChance(at: clock(), enabled: preferences.keepsHours) {
+            scene.setState(.yawning)
+            scheduleActivityTimer(after: 1.6) { [weak self] in self?.completeActivityStep() }
+            return
+        }
         let choice = Int.random(in: 0..<100)
         if choice < 40 {
             beginRoam()
@@ -450,22 +1024,23 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        let state: PetVisualState
-        let duration: TimeInterval
-        // A pet that is hungry, bored or unwell grumbles instead of laughing.
+        // A pet that is hungry, bored or unwell sighs instead of hopping for joy.
         let cheerful = restingState == .idle
+        let duration: TimeInterval
         switch choice {
-        case 40..<62:
-            state = cheerful ? .happy : .talking
-            duration = cheerful ? 1.15 : 1.0
-        case 62..<80:
-            state = .confused
-            duration = 1.35
+        case 40..<56:
+            if cheerful {
+                scene.setState(.happy)
+                duration = 1.15
+            } else {
+                duration = scene.sigh()
+            }
+        case 56..<74:
+            duration = 2.4
+            scene.lookAround(duration: duration)
         default:
-            state = .talking
-            duration = 1.0
+            duration = scene.stretch()
         }
-        scene.setState(state)
         scheduleActivityTimer(after: duration) { [weak self] in
             self?.completeActivityStep()
         }
@@ -484,7 +1059,14 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         guard isRoamingEnabled, !roamingPaused, !isRoaming,
               let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
         let radius = CGFloat(preferences.roamRadius)
-        let direction: CGFloat = Bool.random() ? 1 : -1
+        var direction: CGFloat = Bool.random() ? 1 : -1
+        // Curious about the pointer when it is about: more often than not it heads that way.
+        let cursor = NSEvent.mouseLocation
+        let across = cursor.x - window.frame.midX
+        if visible.contains(cursor), abs(across) > window.frame.width / 2, abs(across) < radius * 2.5,
+           Double.random(in: 0..<1) < 0.65 {
+            direction = across > 0 ? 1 : -1
+        }
         let requested = CGVector(
             dx: direction * CGFloat.random(in: radius * 0.45...radius),
             dy: 0
@@ -527,7 +1109,109 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     @objc private func displayLinkDidFire(_ displayLink: CADisplayLink) {
         updateRoaming(at: displayLink.timestamp)
+        updateSlide(at: displayLink.timestamp)
         updateMousePassThrough()
+        if !pointerIsMadeUp {
+            updatePetting(at: displayLink.timestamp, pointer: NSEvent.mouseLocation,
+                          buttonDown: NSEvent.pressedMouseButtons != 0)
+        }
+    }
+
+    // MARK: - Thrown
+
+    /// How quickly a thrown pet slows down: its speed falls to a third in about a third of a second.
+    static let slideFriction: CGFloat = 3.2
+
+    /// One step of a slide along the ground from `x`, at `speed`, between `low` and `high`: it
+    /// slows down, and bounces back off either end, losing most of its speed.
+    static func slideStep(x: CGFloat, speed: CGFloat, step: CGFloat, low: CGFloat, high: CGFloat)
+        -> (x: CGFloat, speed: CGFloat, bounced: Bool) {
+        var x = x + speed * step
+        var speed = speed * exp(-slideFriction * step)
+        var bounced = false
+        if x < low || x > high {
+            x = min(max(x, low), high)
+            speed = -speed * 0.4
+            bounced = true
+        }
+        return (x, speed, bounced)
+    }
+
+    /// Moves a thrown pet on along the ground, until it comes to a stop.
+    func updateSlide(at time: TimeInterval) {
+        guard let speed = slideSpeed else { return }
+        guard let previous = lastSlideTime else {
+            lastSlideTime = time
+            return
+        }
+        lastSlideTime = time
+        let step = CGFloat(min(max(time - previous, 0), 1.0 / 30))
+        guard step > 0, let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
+        let low = visible.minX + 8, high = visible.maxX - window.frame.width - 8
+        let next = Self.slideStep(x: window.frame.minX, speed: speed, step: step, low: low, high: high)
+        window.setFrameOrigin(NSPoint(x: next.x, y: window.frame.minY))
+        if next.bounced {
+            scene.playWobble(intensity: min(abs(speed) / 900, 1.2))
+            onSound?(.land)
+        }
+        if abs(next.speed) < 25 {
+            endSlide()
+        } else {
+            slideSpeed = next.speed
+            requestActiveFrameRate(for: 0.3)
+        }
+    }
+
+    private func endSlide() {
+        slideSpeed = nil
+        lastSlideTime = nil
+        homeOrigin = window.frame.origin
+        persistHomeOrigin()
+        if !isPerformingActivity { scene.setState(restingState) }
+        scheduleRoam(after: 2.5)
+    }
+
+    // MARK: - Petting
+
+    /// Watches for the pointer stroking back and forth over the body, no button down. The body
+    /// gives under each stroke; a few in a row and the pet is being petted, which it enjoys for as
+    /// long as it goes on.
+    /// `pointer` is where the pointer is on the screen.
+    func updatePetting(at time: TimeInterval, pointer screenPoint: CGPoint, buttonDown: Bool) {
+        guard !isHidden, !spriteView.isPointerDown, !scene.isCarried, !buttonDown,
+              window.frame.contains(screenPoint) else {
+            strokes.reset()
+            return
+        }
+        let windowPoint = window.convertPoint(fromScreen: screenPoint)
+        guard scene.isOpaque(at: scene.convertPoint(fromView: windowPoint)) else {
+            strokes.reset()
+            return
+        }
+        let travel = max(window.frame.width * 0.12, 8)
+        guard strokes.add(x: screenPoint.x, at: time, travel: travel) else { return }
+        scene.stroke(at: windowPoint)
+        guard strokes.recentTurns >= Self.pettingTurns else { return }
+        touched()
+        pet(at: time)
+    }
+
+    /// Being petted: it shows it, and goes on showing it while the stroking goes on.
+    private func pet(at time: TimeInterval) {
+        if scene.visualState == .petted {
+            // Still being stroked: it goes on enjoying it, and now and then another heart rises.
+            scheduleActivityTimer(after: 1.4) { [weak self] in self?.completeActivityStep() }
+            requestActiveFrameRate(for: 1.6)
+            if time - lastPettingHeartsAt > 0.9 {
+                lastPettingHeartsAt = time
+                let effect = CareAction.feed.effect
+                scene.emit(effect.symbol, color: effect.color, count: 2)
+            }
+            return
+        }
+        lastPettingHeartsAt = time
+        playReaction(.petted, duration: 1.6, effect: CareAction.feed.effect)
+        onHandled?(.petted)
     }
 
     private func updateMousePassThrough() {
@@ -584,7 +1268,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             } else {
                 scene.setState(restingState)
                 scene.playWobble(intensity: 0.5)
-                scheduleActivityTimer(after: 0.16) { [weak self] in
+                // It stays a moment where it got to, and sometimes looks about, before heading back.
+                let pause = Double.random(in: 0.5...1.9)
+                if pause > 1.2 { scene.lookAround(duration: pause - 0.15) }
+                scheduleActivityTimer(after: pause) { [weak self] in
                     self?.startMovement(to: self?.homeOrigin ?? step.origin, returningHome: true)
                 }
             }
