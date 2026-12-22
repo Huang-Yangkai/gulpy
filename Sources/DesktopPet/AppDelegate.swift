@@ -42,6 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     private var downloads: DownloadWatcher?
     private var arrivals = NewArrivals()
     private var askTimer: Timer?
+    /// How the Mac is doing, while they are to feel it.
+    private var sense: MacSense?
+    private var feelings = MacFeelings()
     private var statusItem: NSStatusItem?
     private var habitEngine: HabitEngine?
     private let speech = PetSpeech()
@@ -92,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         syncLaunchAtLogin()
         preferences.observe { [weak self] key in self?.preferenceChanged(key) }
         watchDownloads()
+        feelTheMac()
         // The sounds are loaded once the launch is over, off the main thread, so that the first poke
         // does not wait for the audio system to start.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.warmUpSounds() }
@@ -402,6 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         // Pulls the pet back on screen if its saved position is no longer visible.
         pet.reconcileAfterScreenChange()
         if let mood = habitEngine?.currentState.mood { pet.setRestingState(PetVisualState.resting(for: mood)) }
+        showFeelings(on: slime)
     }
 
     /// How much colour the glass has of its own while there are several slimes: enough to tell them
@@ -690,6 +695,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             }
         }
         if roster.slimes.contains(where: { !$0.stomach.isEmpty }) { watchDigestion() }
+    }
+
+    // MARK: - The Mac
+
+    private func feelTheMac() {
+        // `--feel low|busy|full` makes that up, for this launch: to see what it looks like.
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "--feel") {
+            var made = MacReading(battery: 1, processor: 0, diskFree: 300_000_000_000, diskSize: 500_000_000_000)
+            switch arguments.dropFirst(index + 1).first {
+            case "low": made = MacReading(battery: 0.18, isPluggedIn: false)
+            case "full": made.diskFree = 12_000_000_000
+            default:
+                made.processor = 1
+                felt(made, at: Date().addingTimeInterval(-MacFeelings.hardFor))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.felt(made) }
+            return
+        }
+        guard preferences.sensesMac else {
+            sense?.stop()
+            sense = nil
+            feelings = MacFeelings()
+            return showFeelings()
+        }
+        guard sense == nil else { return }
+        let sense = MacSense { [weak self] in self?.felt($0) }
+        self.sense = sense
+        sense.start()
+    }
+
+    func felt(_ reading: MacReading, at now: Date = Date()) {
+        let events = feelings.take(reading, at: now)
+        guard !events.isEmpty else { return }
+        showFeelings()
+        for event in events {
+            guard let line = speech.feels(event, reading, at: now) else { continue }
+            if event == .pluggedIn { petController?.playReaction(.happy, duration: 1.4, effect: ("bolt.fill", NSColor(hex: "#FFD84D")!)) }
+            tell(line, still: { [weak self] in self?.holds(event) ?? false })
+        }
+    }
+
+    /// Whether what was felt then is still so.
+    private func holds(_ event: MacFeelings.Event) -> Bool {
+        switch event {
+        case .low, .veryLow: return feelings.isLow
+        case .busy: return feelings.isBusy
+        case .full: return feelings.isFull
+        case .pluggedIn, .calm, .roomAgain: return true
+        }
+    }
+
+    /// Has one of them say it as soon as one is standing still, if it is still so by then.
+    private func tell(_ line: String, tries: Int = 20, still: @escaping () -> Bool) {
+        guard still() else { return }
+        if let pet = roster.slimes.compactMap(\.pet).first(where: { $0.isIdle && !$0.isSpeaking }) { return pet.say(line) }
+        guard tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.tell(line, tries: tries - 1, still: still) }
+    }
+
+    private func showFeelings() {
+        for slime in roster.slimes { showFeelings(on: slime) }
+    }
+    private func showFeelings(on slime: Slime) {
+        slime.pet?.feel(weary: feelings.isLow, hot: feelings.isBusy, stuffed: feelings.isFull)
     }
 
     // MARK: - Downloads
@@ -988,6 +1058,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         if key == .soundEnabled { warmUpSounds() }
         if key == .careEnabled { habitEngine?.evaluate() }
         if key == .asksAboutDownloads { watchDownloads() }
+        if key == .sensesMac { feelTheMac() }
         guard key == .launchAtLogin else { return }
         do {
             if preferences.launchAtLogin {

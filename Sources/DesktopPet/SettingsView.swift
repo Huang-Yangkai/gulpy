@@ -410,6 +410,10 @@ private struct BehaviourPage: View {
                 Toggle(isOn: $preferences.keepsHours) { Named("跟着作息", "傍晚打哈欠、少走动；深夜没人理就打盹，碰一下就醒") }
             }
 
+            Section("感知") {
+                Toggle(isOn: $preferences.sensesMac) { Named("感觉得到电脑", "快没电会蔫，电脑一直很忙会冒汗，磁盘快满会撑得圆滚滚") }
+            }
+
             Section("打扮") {
                 Toggle(isOn: $preferences.dressesUp) { Named("过节打扮", "圣诞节前后会戴上小红帽") }
             }

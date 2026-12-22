@@ -36,7 +36,7 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, asksAboutDownloads, downloadsFolderPath
+             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, sensesMac, asksAboutDownloads, downloadsFolderPath
 
         /// Whether each slime has its own.
         var isOwn: Bool {
@@ -146,6 +146,11 @@ public final class PetPreferences {
         didSet { if downloadsFolderPath != oldValue { changed(.downloadsFolderPath) } }
     }
 
+    /// Whether they feel how the Mac is doing (see `MacSense`).
+    public var sensesMac: Bool {
+        didSet { if sensesMac != oldValue { changed(.sensesMac) } }
+    }
+
     /// Whether they may sit on top of other apps' windows.
     public var climbs: Bool {
         didSet { if climbs != oldValue { changed(.climbs) } }
@@ -220,6 +225,7 @@ public final class PetPreferences {
         dressesUp = flag(.dressesUp) ?? true
         visits = flag(.visits) ?? true
         climbs = flag(.climbs) ?? true
+        sensesMac = flag(.sensesMac) ?? true
         asksAboutDownloads = flag(.asksAboutDownloads) ?? false
         downloadsFolderPath = defaults.object(forKey: defaultsKey(.downloadsFolderPath)) as? String
         // There used to be only two things to do with them, and a switch between the two.
@@ -253,6 +259,7 @@ public final class PetPreferences {
         case .dressesUp: dressesUp = other.dressesUp
         case .visits: visits = other.visits
         case .climbs: climbs = other.climbs
+        case .sensesMac: sensesMac = other.sensesMac
         case .asksAboutDownloads: asksAboutDownloads = other.asksAboutDownloads
         case .downloadsFolderPath: downloadsFolderPath = other.downloadsFolderPath
         case .clickSound, .name, .scale, .bodyColorHex, .opacity, .job, .digestedFolderPath, .digestionTime: break
@@ -357,6 +364,7 @@ public final class PetPreferences {
         case .dressesUp: defaults.set(dressesUp, forKey: name)
         case .visits: defaults.set(visits, forKey: name)
         case .climbs: defaults.set(climbs, forKey: name)
+        case .sensesMac: defaults.set(sensesMac, forKey: name)
         case .asksAboutDownloads: defaults.set(asksAboutDownloads, forKey: name)
         case .downloadsFolderPath:
             if let downloadsFolderPath { defaults.set(downloadsFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }

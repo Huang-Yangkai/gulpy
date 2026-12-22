@@ -712,8 +712,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     /// Settles on the look to rest in, from the mood and the time of day, and takes it on.
     func applyRestingState() {
         let wasDozing = restingState == .sleepy && moodState != .sleepy
-        let state = DayRhythm.restingState(for: moodState, at: clock(), lastTouched: lastTouched,
+        var state = DayRhythm.restingState(for: moodState, at: clock(), lastTouched: lastTouched,
                                            enabled: preferences.keepsHours)
+        // Out of strength along with the Mac's battery.
+        if isWeary, state == .idle { state = .bored }
         guard state != restingState else { return }
         restingState = state
         let dozesOff = state == .sleepy && moodState != .sleepy
@@ -974,6 +976,31 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    // MARK: - Feeling the Mac
+
+    /// The battery is nearly empty, the Mac is hard at work, or its disk is full.
+    private var isWeary = false
+    private var isHot = false
+
+    func feel(weary: Bool, hot: Bool, stuffed: Bool) {
+        if hot != isHot {
+            isHot = hot
+            scene.sweats = hot
+        }
+        if stuffed != scene.isStuffed {
+            let feet = bodyFrame.minY, sits = climber.perch != nil
+            scene.setStuffed(stuffed)
+            window.bodyInsets = scene.bodyInsets
+            // It is as low as before; being wider, it may have to make room for itself at the screen's edge.
+            window.setFrameOrigin(CGPoint(x: window.frame.minX, y: originY(standingAt: feet)))
+            if !sits, !scene.isCarried, !isRoaming, meeting == nil { homeOrigin = window.frame.origin }
+        }
+        if weary != isWeary {
+            isWeary = weary
+            applyRestingState()
+        }
+    }
+
     // MARK: - On other windows
 
     var visibleFrame: CGRect? { window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame }
@@ -1200,7 +1227,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         case .climbs:
             if !preferences.climbs { climber.fall() }
         case .name, .job, .digestedFolderPath, .digestionTime,
-             .visits, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
+             .visits, .sensesMac, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
         }
@@ -1392,7 +1419,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         guard isRoamingEnabled, !roamingPaused, !isHidden, !isRoaming, !isPerformingActivity else { return }
         // The more active the pet, the sooner it starts something.
         let interval = delay ?? max(2, Double.random(in: 4.5...10.5) / preferences.activity
-            * DayRhythm.restfulness(at: clock(), enabled: preferences.keepsHours) * Self.patience(among: crowd()))
+            * DayRhythm.restfulness(at: clock(), enabled: preferences.keepsHours) * Self.patience(among: crowd())
+            // With the Mac hard at work or short of power, it does not take up more of either.
+            * (isHot || isWeary ? 2 : 1))
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.beginActivityBurst() }
         }

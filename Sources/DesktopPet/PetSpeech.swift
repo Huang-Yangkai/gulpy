@@ -103,6 +103,30 @@ final class PetSpeech {
     /// The window it sat on is gone. Not every time.
     func falling() -> String? { Bool.random() ? Self.one(of: ["哎呀！", "窗口去哪了？", "屁股好痛……"]) : nil }
 
+    /// How the Mac is doing. Said when it comes to that, and not again for hours; when it is about
+    /// to run out of power, that is always said.
+    func feels(_ event: MacFeelings.Event, _ reading: MacReading, at now: Date = Date()) -> String? {
+        let gap: TimeInterval
+        switch event {
+        case .low, .veryLow, .pluggedIn: gap = 0
+        case .busy: gap = 3 * 3600
+        case .full: gap = 24 * 3600
+        case .calm, .roomAgain: return nil
+        }
+        if let last = lastFelt["\(event)"], now.timeIntervalSince(last) < gap { return nil }
+        lastFelt["\(event)"] = now
+        let left = Int(((reading.battery ?? 0) * 100).rounded())
+        switch event {
+        case .low: return "没力气了……只剩 \(left)% 的电"
+        case .veryLow: return "快撑不住啦，只剩 \(left)%，快插电！"
+        case .pluggedIn: return Self.one(of: ["活过来啦！", "充电真舒服～"])
+        case .busy: return Self.one(of: ["好热……电脑在忙什么呀", "呼——忙了好久了"])
+        case .full: return "好撑……磁盘只剩 \((reading.diskFree ?? 0) / 1_000_000_000) GB 了"
+        case .calm, .roomAgain: return nil
+        }
+    }
+    private var lastFelt: [String: Date] = [:]
+
     /// Something has been downloaded.
     func asksAbout(_ files: [URL]) -> (title: String, detail: String) {
         guard files.count == 1 else { return ("下好了 \(files.count) 个文件，怎么办？", files.map(\.lastPathComponent).joined(separator: "、")) }

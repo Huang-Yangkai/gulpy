@@ -209,7 +209,16 @@ public final class PetScene: SKScene {
     /// the body itself keeps its size.
     private var fittedFrameSize: CGSize {
         let targetHeight = (size.height - spriteBottomPadding * 2) * frameScale
-        return CGSize(width: targetHeight * cellAspect, height: targetHeight)
+        return CGSize(width: targetHeight * cellAspect * (isStuffed ? 1.17 : 1), height: targetHeight * (isStuffed ? 1.06 : 1))
+    }
+
+    /// Whether it is round and full: drawn wider, whatever it does.
+    private(set) var isStuffed = false
+    func setStuffed(_ stuffed: Bool) {
+        guard stuffed != isStuffed else { return }
+        isStuffed = stuffed
+        relayout()
+        playWobble(intensity: 1)
     }
 
     /// Device pixels to a point where the pet is shown: 2 on a Retina screen.
@@ -992,6 +1001,36 @@ public final class PetScene: SKScene {
         belly.hold(id: id, picture: picture, eatenAt: eatenAt, duration: duration)
     }
 
+    // MARK: - Sweat
+
+    private var nextDropAt: TimeInterval?
+    /// Whether it is hot from hard work: now and then a drop runs down its forehead.
+    var sweats = false { didSet { if !sweats { nextDropAt = nil } } }
+    private static let dropTexture: SKTexture? = symbolImage("drop.fill", color: NSColor(hex: "#8FD6FF")!).map { SKTexture(cgImage: $0) }
+
+    private func updateSweat(_ time: TimeInterval) {
+        guard sweats, sprite.size.width > 0 else { return }
+        guard let next = nextDropAt else { return nextDropAt = time + 0.6 }
+        guard time >= next else { return }
+        nextDropAt = time + .random(in: 3.5...7)
+        let drop = SKSpriteNode(texture: Self.dropTexture)
+        let side: CGFloat = Bool.random() ? 1 : -1, size = bodyHeight * 0.17
+        drop.size = CGSize(width: size, height: size)
+        drop.zPosition = 1.4
+        drop.alpha = 0
+        addChild(drop)
+        let time = 1.7
+        drop.run(.sequence([.group([
+            .customAction(withDuration: time) { [weak self] node, elapsed in
+                guard let self else { return }
+                // Down over the brow, slow at first, along with the body.
+                let t = elapsed / CGFloat(time)
+                node.position = self.bodyPoints()(CGPoint(x: side * (0.36 + 0.10 * t), y: 0.72 - 0.34 * t * t))
+            },
+            .sequence([.fadeAlpha(to: 0.95, duration: 0.25), .wait(forDuration: time - 0.6), .fadeOut(withDuration: 0.35)]),
+        ]), .removeFromParent()]))
+    }
+
     // MARK: - In its mouth
 
     private var held: SKSpriteNode?
@@ -1283,6 +1322,7 @@ public final class PetScene: SKScene {
         updateBelly(currentTime)
         updateHat()
         updateHeld()
+        updateSweat(currentTime)
         onFrame?()
         guard eyeVisibleStates.contains(visualState.rawValue),
               eyeTrackingConfig != nil,
