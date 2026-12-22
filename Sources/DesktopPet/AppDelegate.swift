@@ -41,6 +41,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     private var statusItem: NSStatusItem?
     private var habitEngine: HabitEngine?
     private let speech = PetSpeech()
+    /// What the slimes do with each other.
+    private(set) lazy var company = {
+        let company = Company()
+        company.pets = { [weak self] in self?.roster.slimes.compactMap(\.pet) ?? [] }
+        company.line = { [weak self] in self?.speech.inCompany($0) }
+        return company
+    }()
     /// Asked for at launch (`--digest`), in place of the setting.
     private var digestionOverride: TimeInterval?
     /// Looks whether anything is digested, while there is something in a stomach.
@@ -162,6 +169,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
                         guard let pet = self?.petController else { return }
                         step(pet)
                     }
+                }
+            case "visit":
+                // `--demo visit greet|tussle|nap|beg`: the second goes to see the first.
+                let what = ProcessInfo.processInfo.arguments.dropFirst(index + 2).first ?? "greet"
+                let encounter = Company.Encounter.allCases.first { "\($0)" == what } ?? .greet
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, self.roster.slimes.count > 1, let guest = self.roster.slimes[1].pet, let host = self.petController else { return }
+                    print("visit:", self.company.visit(guest, host, for: encounter))
                 }
             case "note":
                 // It is given a link to remember.
@@ -335,12 +350,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         let pet = try PetWindowController(character: character, preferences: slime.preferences)
         pet.onDoubleClick = { [weak self, weak slime] in self?.care(.play, for: slime) }
         pet.onSound = { [weak self] sound in self?.play(sound) }
+        pet.onSeeksCompany = { [weak self, weak pet] in pet.flatMap { self?.company.seek($0) } ?? false }
+        pet.nearestPet = { [weak self] point in self?.company.nearest(to: point) }
         pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }
         pet.onFilesOffered = { [weak self, weak slime] files in slime.flatMap { self?.wouldEat(files, $0) } ?? false }
         pet.hasRoomForFiles = { [weak slime] in
             slime.map { $0.preferences.job != .trash || $0.stomach.meals.count < Stomach.capacity } ?? false
         }
-        pet.onFilesDropped = { [weak self, weak slime] files, point in slime.flatMap { self?.eat(files, at: point, $0) } ?? false }
+        pet.onFilesDropped = { [weak self, weak slime, weak pet] files, point in
+            guard let self, let slime, self.eat(files, at: point, slime) else { return false }
+            if let pet { self.company.fed(pet) }
+            return true
+        }
         pet.onScrapOffered = { [weak self, weak slime] scrap in slime.flatMap { self?.wouldTake(scrap, $0) } ?? false }
         pet.onScrapFed = { [weak self, weak slime] scrap, point in slime.flatMap { self?.take(scrap, at: point, $0) } ?? false }
         pet.menuProvider = { [weak self, weak slime] in

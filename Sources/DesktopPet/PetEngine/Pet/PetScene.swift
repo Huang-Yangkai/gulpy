@@ -750,6 +750,13 @@ public final class PetScene: SKScene {
         return true
     }
 
+    /// Another one shoves it, to the right if `side` is above 0: it gives, from the side it is pushed on.
+    public func push(towards side: CGFloat) {
+        let unit = CGPoint(x: bodyRect.x + bodyRect.width * (side > 0 ? 0.12 : 0.88), y: bodyRect.y + bodyRect.height * 0.5)
+        jelly.poke(at: unit, strength: 0.7)
+        onQuickMotion?(0.8)
+    }
+
     /// Whether the slime is moving itself along: in the air, or sliding after a hop or a throw.
     public var isMovingByItself: Bool { slime.map { !$0.canHop || $0.isAirborne } ?? false }
 
@@ -995,12 +1002,22 @@ public final class PetScene: SKScene {
     /// Keeps it on the head, however the body bends.
     private func updateHat() {
         guard let hat, sprite.size.width > 0, sprite.size.height > 0 else { return }
-        let point = bodyPoints(), top = point(CGPoint(x: 0.10, y: 0.955)), below = point(CGPoint(x: 0.08, y: 0.70))
+        let point = bodyPoints(), head = headShare
+        let top = point(CGPoint(x: 0.10, y: 0.955 * head)), below = point(CGPoint(x: 0.08, y: 0.70 * head))
         hat.position = top
         hat.zRotation = atan2(top.y - below.y, top.x - below.x) - .pi / 2 - 0.10
         let side = SantaHat.width * bodyHeight
         hat.size = CGSize(width: side, height: side)
         hat.alpha = 0.45 + 0.55 * shadowOpacity
+    }
+
+    /// How high the head is in the picture shown now, as a share of the body's usual height: some
+    /// looks are drawn lower, such as asleep.
+    var headShare: CGFloat {
+        let cell = currentCell
+        guard bodyRect.height > 0, let frames = bodyOutlines?.frames, frames.indices.contains(cell),
+              let top = frames[cell].map(\.y).max() else { return 1 }
+        return (top - CGFloat(bodyRect.y)) / CGFloat(bodyRect.height)
     }
 
     /// Scene coordinates of points of the body as it is bent this frame: x from its middle and y from

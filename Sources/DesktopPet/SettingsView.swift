@@ -399,6 +399,10 @@ private struct BehaviourPage: View {
                     SliderRow(title: "活动范围", value: $preferences.roamRadius, range: PetPreferences.roamRadiusRange, low: "近", high: "远")
                 }
                 .disabled(!preferences.roamingEnabled)
+                if viewModel.slimes.count > 1 {
+                    Toggle(isOn: $preferences.visits) { Named("互相串门", "会去找别的史莱姆打招呼、推推挤挤、靠着打盹") }
+                        .disabled(!preferences.roamingEnabled)
+                }
             }
 
             Section("作息") {

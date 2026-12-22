@@ -29,6 +29,14 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     var onScrapOffered: ((PetSpriteView.Scrap) -> Bool)?
     var onScrapFed: ((PetSpriteView.Scrap, CGPoint) -> Bool)?
 
+    /// It is looking for something to do: whether it has gone to see another slime.
+    var onSeeksCompany: (() -> Bool)?
+    /// The pet a file at this place of the screen is meant for; `nil` where there is only this one.
+    var nearestPet: ((CGPoint) -> PetWindowController?)?
+    /// The visit it is taking part in.
+    private(set) var meeting: Meeting?
+    private var onArrival: (() -> Void)?
+
     /// The sizes offered in the menu, as multiples of the normal size.
     public static let scales: [CGFloat] = [0.75, 1, 1.25, 1.5]
     /// Full frame rate, for walking, bouncing and dragging.
@@ -185,8 +193,11 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             return true
         }
         spriteView.onScrapDropped = { [weak self] scrap, point in
-            if self?.onScrapFed?(scrap, point) == true { return true }
-            self?.shutMouth()
+            guard let self else { return false }
+            let (taker, place) = self.taker(at: point)
+            if taker !== self { self.shutMouth() }
+            if taker.onScrapFed?(scrap, place) == true { return true }
+            taker.shutMouth()
             return false
         }
         spriteView.onFilesLeft = { [weak self] in
@@ -195,8 +206,14 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         }
         spriteView.onFilesDropped = { [weak self] files, point in
             guard let self else { return false }
-            if self.onFilesDropped?(files, point) == true { return true }
-            self.shutMouth()
+            let (taker, place) = self.taker(at: point)
+            if taker !== self {
+                self.shutMouth()
+                // It has not been asked yet, and it may want something else than this one.
+                guard taker.onFilesOffered?(files) == true else { return false }
+            }
+            if taker.onFilesDropped?(files, place) == true { return true }
+            taker.shutMouth()
             return false
         }
         scene.onVisualStateChange = { [weak self] _ in self?.updateFrameRate() }
@@ -724,6 +741,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     /// A press on the pet. Poked too often in a row, it gets cross.
     private func poked(at time: TimeInterval) {
         touched(yawning: true)
+        meeting?.poked()
         pokes.append(time)
         pokes.removeAll { time - $0 > Self.pokeSpan }
         guard pokes.count >= Self.pokesToAnnoy, scene.visualState != .annoyed else { return }
@@ -797,13 +815,14 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             if food != .none { loseInterest() }
             return
         }
+        // Where several stand together it is meant for one of them only.
+        let isMeant = nearestPet.map { $0(pointer) === self } ?? true
         // Not with its mouth full, or while it is upset.
         if food == .none, [PetVisualState.eating, .chewing, .dizzy, .annoyed].contains(scene.visualState) { return }
-        let middle = CGPoint(x: window.frame.midX, y: window.frame.minY + window.frame.height * 0.27)
-        let distance = hypot(pointer.x - middle.x, pointer.y - middle.y) - window.frame.width * 0.3
+        let distance = foodDistance(to: pointer)
         // Once taken notice of, it has to go a bit further to be lost again.
         let sees = distance < Self.seesFoodWithin * (food == .none ? 1 : 1.15)
-        let opens = distance < Self.opensMouthWithin * (food == .near ? 1.25 : 1) || spriteView.hasFilesOver
+        let opens = isMeant && (distance < Self.opensMouthWithin * (food == .near ? 1.25 : 1) || spriteView.hasFilesOver)
         let next: FoodWatch = opens ? .near : sees ? .seen : .none
         guard next != food else { return }
         if next == .none { loseInterest(); return }
@@ -817,6 +836,20 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             isPerformingActivity = true
             scene.setState(.idle)
         }
+    }
+
+    /// How far a place on the screen is from its body, roughly.
+    func foodDistance(to point: CGPoint) -> CGFloat {
+        let middle = CGPoint(x: window.frame.midX, y: window.frame.minY + window.frame.height * 0.27)
+        return hypot(point.x - middle.x, point.y - middle.y) - window.frame.width * 0.3
+    }
+
+    /// Who gets what is let go at this point of its window, and where that is in theirs. Its window
+    /// is larger than it is, and may lie over another pet.
+    private func taker(at point: CGPoint) -> (PetWindowController, CGPoint) {
+        let place = window.convertPoint(toScreen: point)
+        guard let other = nearestPet?(place), other !== self else { return (self, point) }
+        return (other, other.window.convertPoint(fromScreen: place))
     }
 
     private func loseInterest() {
@@ -889,6 +922,48 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         scene.belly.finish(id)
         guard !isRoaming, !scene.isCarried, !isPerformingActivity else { return }
         playReaction(.happy, duration: 1.0, effect: ("bubble.left.fill", NSColor(hex: "#BFF3DF")!))
+    }
+
+    // MARK: - Company
+
+    /// Its body's place on the screen.
+    var bodyFrame: CGRect {
+        let frame = window.frame, insets = window.bodyInsets
+        return CGRect(x: frame.minX + insets.left, y: frame.minY + insets.bottom,
+                      width: frame.width - insets.left - insets.right, height: frame.height - insets.top - insets.bottom)
+    }
+    var isOut: Bool { !isHidden }
+    /// Whether it is just standing about, and may move of its own accord.
+    var isFree: Bool {
+        !isHidden && isRoamingEnabled && !roamingPaused && preferences.visits && meeting == nil && !isRoaming && !isPerformingActivity
+            && !scene.isCarried && slideSpeed == nil && food == .none && !spriteView.isPointerDown && !scene.isMovingByItself
+    }
+
+    /// Takes part in a visit, which from now on says what it does, until it leaves or is called away.
+    func join(_ meeting: Meeting) {
+        cancelRoaming()
+        self.meeting = meeting
+        isPerformingActivity = true
+    }
+
+    /// Goes along the ground until its window's left edge is at `x`.
+    func walk(to x: CGFloat, then arrival: @escaping () -> Void) {
+        onArrival = arrival
+        startMovement(to: CGPoint(x: x, y: window.frame.minY), returningHome: false)
+    }
+
+    /// The visit is over.
+    func leave(goingHome: Bool) {
+        meeting = nil
+        onArrival = nil
+        isRoaming = false
+        roamTarget = nil
+        scene.look(towards: nil)
+        if goingHome, abs(homeOrigin.x - window.frame.minX) > 18 {
+            startMovement(to: homeOrigin, returningHome: true)
+        } else {
+            completeActivityStep()
+        }
     }
 
     // MARK: - Roaming
@@ -1029,7 +1104,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         case .dressesUp:
             dressUp()
         case .name, .job, .digestedFolderPath, .digestionTime,
-             .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
+             .visits, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
         }
@@ -1222,6 +1297,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     private func beginActivityBurst() {
         guard isRoamingEnabled, !roamingPaused, !isRoaming, !isPerformingActivity else { return }
+        if onSeeksCompany?() == true { return }
         activitiesRemaining = Int.random(in: 1...2)
         beginNextActivity()
     }
@@ -1334,6 +1410,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             : .zero
         lastRoamUpdateTime = nil
         slimeHops = 0
+        hopsAllowed = max(40, Int(distance / (window.frame.height * 0.2) * 2))
         if scene.usesSlime {
             // It hops along (`updateRoaming`), looking the way it is going.
             scene.setState(restingState)
@@ -1376,13 +1453,14 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Where the pet's window may go along the screen (its left edge), as far as it moves itself.
-    private var groundRange: (CGFloat, CGFloat)? {
+    var groundRange: (CGFloat, CGFloat)? {
         guard let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return nil }
         return PetWindow.horizontalRange(size: window.frame.size, insets: window.bodyInsets, in: visible)
     }
 
     /// Hops taken on the present stroll, to give up on one that gets nowhere.
     private var slimeHops = 0
+    private var hopsAllowed = 40
 
     /// One step of hopping towards the roaming target: another hop as soon as it has found its
     /// feet after the last, until it is there.
@@ -1391,8 +1469,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         let goal = groundRange.map { min(max(target.x, $0.0), $0.1) } ?? target.x
         let remaining = goal - window.frame.minX
         let hopLength = window.frame.height * 0.2
-        let arrived = abs(remaining) < 3 || (abs(remaining) < hopLength * 0.35 && !scene.isMovingByItself)
-        if arrived || (slimeHops > 40 && !scene.isMovingByItself) {
+        // Beside another one it goes all the way, so as not to leave a gap.
+        let arrived = abs(remaining) < 3 || (onArrival == nil && abs(remaining) < hopLength * 0.35 && !scene.isMovingByItself)
+        if arrived || (slimeHops > hopsAllowed && !scene.isMovingByItself) {
             slimeHops = 0
             reachedRoamTarget(at: window.frame.origin)
             return
@@ -1519,6 +1598,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         let ignores: Bool
         if spriteView.shouldKeepReceivingMouseEvents {
             ignores = false
+        } else if food == .seen, let nearestPet, nearestPet(NSEvent.mouseLocation) !== self {
+            // Meant for another one, whose body its window may lie over.
+            ignores = true
         } else if spriteView.hasFilesOver || food == .near {
             // Anywhere near will do while a file is held out to it: the body itself is small. Set
             // before the pointer gets here, so that the window is sure to be offered the file.
@@ -1572,7 +1654,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         roamPosition = nil
         roamVelocity = .zero
         lastRoamUpdateTime = nil
-        if isReturningHome {
+        if let onArrival {
+            self.onArrival = nil
+            onArrival()
+        } else if isReturningHome {
             isReturningHome = false
             completeActivityStep()
             // Back home: it lands with a wobble (a slime's own landing is wobble enough).
@@ -1622,6 +1707,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         roamVelocity = .zero
         lastRoamUpdateTime = nil
         scene.setState(restingState)
+        onArrival = nil
+        let left = meeting
+        meeting = nil
+        left?.broken(by: self)
     }
 
     private static func restoredOrigin(size: NSSize, preferences: PetPreferences) -> CGPoint {

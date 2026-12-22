@@ -90,6 +90,16 @@ final class PetSpeech {
         return "嗖！「\(Self.short(files[0].lastPathComponent))」送到「\(place)」啦～"
     }
 
+    /// Seeing another slime. Meeting and shoving are not remarked on every time.
+    func inCompany(_ line: Company.Line) -> String? {
+        switch line {
+        case .hello: return Bool.random() ? Self.one(of: ["我来找你玩啦！", "嘿，你在这儿呀～", "想你啦～"]) : nil
+        case .tussle: return Bool.random() ? Self.one(of: ["别挤我！", "哎哟～", "看我的！"]) : nil
+        case .beg: return Self.one(of: ["分我一口嘛～", "好吃吗？我也想吃……", "闻到香味了！"])
+        case .refuse: return Self.one(of: ["不给！", "已经吃完啦～", "这是我的！"])
+        }
+    }
+
     /// What it was given takes a while.
     func stillAtIt() -> String { "等我一下，还在弄～" }
 

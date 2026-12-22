@@ -36,7 +36,7 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp
+             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits
 
         /// Whether each slime has its own.
         var isOwn: Bool {
@@ -136,6 +136,11 @@ public final class PetPreferences {
         didSet { if dressesUp != oldValue { changed(.dressesUp) } }
     }
 
+    /// Whether the slimes go to see each other, while they may move about.
+    public var visits: Bool {
+        didSet { if visits != oldValue { changed(.visits) } }
+    }
+
     // Eating files (see `Stomach`).
     /// What it does with the files it is fed.
     var job: Job {
@@ -198,6 +203,7 @@ public final class PetPreferences {
         showMessages = flag(.showMessages) ?? true
         keepsHours = flag(.keepsHours) ?? true
         dressesUp = flag(.dressesUp) ?? true
+        visits = flag(.visits) ?? true
         // There used to be only two things to do with them, and a switch between the two.
         let sends = defaults.object(forKey: slime.map { "desktoppet.slime.\($0).digestedToFolder" } ?? "desktoppet.pref.digestedToFolder") as? Bool
         job = (defaults.object(forKey: defaultsKey(.job)) as? String).flatMap(Job.init(rawValue:)) ?? (sends == true ? .folder : .trash)
@@ -227,6 +233,7 @@ public final class PetPreferences {
         case .showMessages: showMessages = other.showMessages
         case .keepsHours: keepsHours = other.keepsHours
         case .dressesUp: dressesUp = other.dressesUp
+        case .visits: visits = other.visits
         case .clickSound, .name, .scale, .bodyColorHex, .opacity, .job, .digestedFolderPath, .digestionTime: break
         }
     }
@@ -327,6 +334,7 @@ public final class PetPreferences {
         case .keepsHours: defaults.set(keepsHours, forKey: name)
         case .job: defaults.set(job.rawValue, forKey: name)
         case .dressesUp: defaults.set(dressesUp, forKey: name)
+        case .visits: defaults.set(visits, forKey: name)
         case .digestedFolderPath:
             if let digestedFolderPath { defaults.set(digestedFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .digestionTime: defaults.set(digestionTime, forKey: name)
