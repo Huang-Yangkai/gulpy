@@ -23,6 +23,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     /// Files were let go over its mouth, at a point of the window.
     public var onFilesDropped: (([URL], CGPoint) -> Bool)?
 
+    /// Something it holds is pulled out: the files there are, or none. Then whether somebody took them.
+    var onPulled: ((UUID) -> [URL])?
+    var onPullEnded: ((UUID, Bool) -> Void)?
+
     /// Whether it has room for another file at all, before it is known what the file is.
     public var hasRoomForFiles: (() -> Bool)?
     /// The same for text, links and pictures that are no files.
@@ -175,6 +179,17 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         spriteView.menuProvider = { [weak self] in self?.menuProvider?() }
         spriteView.onDragBegan = { [weak self] point in self?.beginUserDrag(at: point) }
         spriteView.onDragEnded = { [weak self] in self?.endUserDrag() }
+        spriteView.heldItem = { [weak self] point in
+            guard let self else { return nil }
+            return self.scene.belly.heldItem(at: self.scene.convertPoint(fromView: point))
+        }
+        spriteView.onPullBegan = { [weak self] id in self?.pullOut(id) }
+        spriteView.onPullEnded = { [weak self] id, taken in
+            guard let self else { return }
+            if taken { self.scene.belly.finish(id) } else { self.scene.belly.setAway(false, id) }
+            self.scene.playWobble(intensity: 0.5)
+            self.onPullEnded?(id, taken)
+        }
         spriteView.onScale = { [weak self] factor in
             self?.setScale((self?.scale ?? 1) * factor)
         }
@@ -910,6 +925,16 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         scene.belly.spitOut(id)
         scene.playWobble(intensity: 0.9)
         onSound?(.lift)
+    }
+
+    /// Something it holds is taken hold of and pulled out of it.
+    private func pullOut(_ id: UUID) -> PetSpriteView.Pull? {
+        guard let look = scene.belly.look(of: id), let files = onPulled?(id), !files.isEmpty else { return nil }
+        scene.belly.setAway(true, id)
+        playReaction(.eating, duration: 0.5)
+        scene.playWobble(intensity: 0.9)
+        onSound?(.lift)
+        return .init(id: id, files: files, picture: look.picture, size: look.size)
     }
 
     /// How long it takes for as many files to have gone down.
@@ -1749,9 +1774,17 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         onHandled?(.petted)
     }
 
+    private func isBody(at screenPoint: CGPoint) -> Bool {
+        window.frame.contains(screenPoint)
+            && scene.isOpaque(at: scene.convertPoint(fromView: window.convertPoint(fromScreen: screenPoint)))
+    }
+
     private func updateMousePassThrough() {
         let ignores: Bool
-        if spriteView.shouldKeepReceivingMouseEvents {
+        if spriteView.pulled != nil {
+            // Out of the way of what is behind the window, but for the body: let go there, it goes back in.
+            ignores = !isBody(at: NSEvent.mouseLocation)
+        } else if spriteView.shouldKeepReceivingMouseEvents {
             ignores = false
         } else if food == .seen, let nearestPet, nearestPet(NSEvent.mouseLocation) !== self {
             // Meant for another one, whose body its window may lie over.
@@ -1761,13 +1794,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             // before the pointer gets here, so that the window is sure to be offered the file.
             ignores = false
         } else {
-            let screenPoint = NSEvent.mouseLocation
-            if !window.frame.contains(screenPoint) {
-                ignores = true
-            } else {
-                let windowPoint = window.convertPoint(fromScreen: screenPoint)
-                ignores = !scene.isOpaque(at: scene.convertPoint(fromView: windowPoint))
-            }
+            ignores = !isBody(at: NSEvent.mouseLocation)
         }
         // Telling the window server is not free, so only do it when something actually changes.
         if window.ignoresMouseEvents != ignores {

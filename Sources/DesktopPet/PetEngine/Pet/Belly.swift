@@ -37,6 +37,10 @@ final class Belly {
         let duration: TimeInterval
         let seed: CGFloat
         var stage: Stage
+        var picture: CGImage?
+        /// Out of sight, while it is being dragged about.
+        var isAway = false
+        var isKept: Bool { eatenAt == Belly.kept }
         /// Where it floats, away from its place, and how fast it moves there; in body heights.
         var offset = CGPoint.zero
         var velocity = CGVector.zero
@@ -56,6 +60,9 @@ final class Belly {
     var count: Int { items.count }
     /// Nothing in there, and no bubbles left of what was.
     var isQuiet: Bool { items.isEmpty && bubbles.isEmpty }
+
+    /// Given for when it was eaten, it is only held: it does not dissolve, and can be pulled out.
+    nonisolated static let kept = Date.distantFuture
 
     static let mouth = CGPoint(x: 0, y: 0.30)
     /// Where things come to float: the first in the middle, the next to either side.
@@ -92,7 +99,7 @@ final class Belly {
         node.isHidden = true
         root.addChild(node)
         items.append(Item(id: id, node: node, slot: slot, eatenAt: eatenAt, duration: max(duration, 0.1),
-                          seed: CGFloat.random(in: 0...50), stage: stage))
+                          seed: CGFloat.random(in: 0...50), stage: stage, picture: picture))
     }
 
     /// Gets the drawing ready while a file is still only being held out: the first use of the shader
@@ -110,7 +117,29 @@ final class Belly {
 
     /// A better picture of a file already in there.
     func setPicture(_ picture: CGImage, for id: UUID) {
-        items.first { $0.id == id }?.node.texture = SKTexture(cgImage: picture)
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].node.texture = SKTexture(cgImage: picture)
+        items[index].picture = picture
+    }
+
+    /// The thing held at this point of the scene, if it has come to rest.
+    func heldItem(at point: CGPoint) -> UUID? {
+        func distance(_ item: Item) -> CGFloat { hypot(point.x - item.node.position.x, point.y - item.node.position.y) }
+        return items.filter { item in
+            guard item.isKept, case .afloat = item.stage, !item.node.isHidden else { return false }
+            return distance(item) < item.node.size.width * 0.5
+        }.min { distance($0) < distance($1) }?.id
+    }
+
+    /// What it looks like, and how large.
+    func look(of id: UUID) -> (picture: CGImage?, size: CGSize)? {
+        items.first { $0.id == id }.map { ($0.picture, $0.node.size) }
+    }
+
+    /// Takes it out of sight, or shows it again.
+    func setAway(_ isAway: Bool, _ id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].isAway = isAway
     }
 
     /// Out again, the way it came.
@@ -252,7 +281,7 @@ final class Belly {
             node.position = place.point(home)
             node.zRotation = tilt
             setLook(node, dissolved: dissolved, seed: item.seed, tint: tint, soak: 1)
-            fizz(&item, now: now, place: place)
+            if !item.isKept { fizz(&item, now: now, place: place) }
         case .comingUp(let since):
             guard let since else { item.stage = .comingUp(since: now); return true }
             let t = CGFloat((now - since) / Self.exitTime)
@@ -285,6 +314,7 @@ final class Belly {
             setLook(node, dissolved: 0, seed: item.seed, tint: tint, soak: 1 - t)
         }
         node.size = CGSize(width: size, height: size)
+        if item.isAway { node.isHidden = true }
         return true
     }
 
@@ -396,6 +426,24 @@ final class Belly {
         image.draw(in: NSRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
         NSGraphicsContext.restoreGraphicsState()
         return context.makeImage()
+    }
+
+    /// A picture for several files at once: with their number on it.
+    static func numbered(_ picture: CGImage?, _ count: Int) -> CGImage? {
+        guard count > 1, let picture else { return picture }
+        let image = NSImage(size: NSSize(width: 192, height: 192), flipped: false) { box in
+            NSImage(cgImage: picture, size: box.size).draw(in: box)
+            let text = NSAttributedString(string: count > 99 ? "99+" : "\(count)", attributes: [
+                .font: NSFont.systemFont(ofSize: 50, weight: .bold), .foregroundColor: NSColor.white,
+            ])
+            let size = text.size(), width = max(size.width + 30, 72)
+            let badge = NSRect(x: 188 - width, y: 116, width: width, height: 72)
+            NSColor(hex: "#FF5B55")!.setFill()
+            NSBezierPath(roundedRect: badge, xRadius: 36, yRadius: 36).fill()
+            text.draw(at: NSPoint(x: badge.midX - size.width / 2, y: badge.midY - size.height / 2))
+            return true
+        }
+        return square(image)
     }
 
     /// A small clear bubble: a bright rim and a glint.

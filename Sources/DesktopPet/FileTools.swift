@@ -13,6 +13,8 @@ enum Job: String, CaseIterable, Identifiable, Sendable {
     case read
     /// Packs them into an archive, or unpacks one.
     case pack
+    /// Holds them until they are pulled out again somewhere else.
+    case hold
 
     var id: String { rawValue }
 }

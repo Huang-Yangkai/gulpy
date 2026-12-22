@@ -49,6 +49,10 @@ final class SettingsViewModel {
     }
     /// What the slimes remember, once the app has them.
     var keepsakes: Keepsakes?
+    /// What they hold.
+    var pocket: Pocket?
+    var held: [Pocket.Bundle] { chosen.flatMap { pocket?.bundles(of: $0.id) } ?? [] }
+    var onLetGo: ((UUID) -> Void)?
     /// The chosen folder, if it is (still) there.
     var digestedFolder: URL? {
         preferences.digestedFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }.flatMap { Stomach.isFolder($0) ? $0 : nil }

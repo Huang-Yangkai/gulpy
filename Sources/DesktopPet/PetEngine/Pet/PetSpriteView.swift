@@ -2,7 +2,24 @@ import AppKit
 import SpriteKit
 
 @MainActor
-public final class PetSpriteView: SKView {
+public final class PetSpriteView: SKView, NSDraggingSource {
+    /// Files on their way out of the pet, under the pointer.
+    struct Pull {
+        let id: UUID
+        let files: [URL]
+        let picture: CGImage?
+        let size: CGSize
+    }
+    /// What the pet holds at a point of the window; that is pulled out when dragged, not the pet moved.
+    var heldItem: ((CGPoint) -> UUID?)?
+    /// It is being pulled out: the files, or `nil` if there are none any more.
+    var onPullBegan: ((UUID) -> Pull?)?
+    /// It was let go: whether somebody took it.
+    var onPullEnded: ((UUID, Bool) -> Void)?
+    /// What is being pulled out now.
+    private(set) var pulled: UUID?
+    private var pressedItem: UUID?
+
     /// A click that turned out to be a single one. Delivered after the system's double-click
     /// interval, so that a second click can still be told apart. Give feedback in `onPress` instead.
     public var onPrimaryClick: (() -> Void)?
@@ -72,12 +89,21 @@ public final class PetSpriteView: SKView {
         downLocation = event.locationInWindow
         startingWindowOrigin = window?.frame.origin
         dragged = false
+        pressedItem = downLocation.flatMap { heldItem?($0) }
         if let downLocation { onPress?(downLocation) }
     }
 
     public override func mouseDragged(with event: NSEvent) {
-        guard let downPoint, let startingWindowOrigin else { return }
+        guard pulled == nil, let downPoint, let startingWindowOrigin else { return }
         let point = NSEvent.mouseLocation
+        if let item = pressedItem {
+            guard hypot(point.x - downPoint.x, point.y - downPoint.y) > 3 else { return }
+            pressedItem = nil
+            if let pull = onPullBegan?(item) { return beginPull(pull, with: event) }
+            // Nothing to pull: the rest of this press does nothing.
+            self.downPoint = nil
+            return
+        }
         if hypot(point.x - downPoint.x, point.y - downPoint.y) > 3 {
             if !dragged { onDragBegan?(downLocation ?? .zero) }
             dragged = true
@@ -88,7 +114,47 @@ public final class PetSpriteView: SKView {
         }
     }
 
+    // MARK: - Pulling files out
+
+    private func beginPull(_ pull: Pull, with event: NSEvent) {
+        pulled = pull.id
+        pendingSingleClick?.cancel()
+        let point = convert(event.locationInWindow, from: nil)
+        let items = pull.files.enumerated().map { index, file in
+            let item = NSDraggingItem(pasteboardWriter: file as NSURL)
+            let box = NSRect(x: point.x - pull.size.width / 2, y: point.y - pull.size.height / 2, width: pull.size.width, height: pull.size.height)
+            // One picture stands for all of them.
+            item.setDraggingFrame(box, contents: index == 0 ? pull.picture.map { NSImage(cgImage: $0, size: pull.size) } : nil)
+            return item
+        }
+        let session = beginDraggingSession(with: items, event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        session.draggingFormation = .none
+    }
+
+    /// As the Finder would offer them: whoever takes them decides. Not to be deleted, though: that
+    /// would be left to the pet to do.
+    public func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        [.copy, .move, .link, .generic]
+    }
+
+    public func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        endPull(taken: !operation.isEmpty)
+    }
+
+    /// The button coming up again is not told in any other way.
+    func endPull(taken: Bool) {
+        guard let id = pulled else { return }
+        pulled = nil
+        downPoint = nil
+        startingWindowOrigin = nil
+        setPointerDown(false)
+        onPullEnded?(id, taken)
+    }
+
     public override func mouseUp(with event: NSEvent) {
+        guard pulled == nil else { return }
+        pressedItem = nil
         defer {
             setPointerDown(false)
             protectPointerEventsForDoubleClick()
@@ -163,6 +229,8 @@ public final class PetSpriteView: SKView {
     }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        // Let go over the pet it came out of, it goes back in.
+        if pulled != nil { return [] }
         let files = Self.files(in: sender)
         guard !files.isEmpty else {
             scrap = Self.scraps(in: sender).first { onScrapOver?($0) == true }

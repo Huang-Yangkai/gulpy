@@ -17,10 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         let model = givenSettingsViewModel ?? SettingsViewModel()
         model.roster = roster
         model.keepsakes = keepsakes
+        model.pocket = pocket
         return model
     }()
     let roster: SlimeRoster
     private let keepsakes: Keepsakes
+    let pocket: Pocket
     /// Puts text on the clipboard. Tests bring their own.
     var copy: (String) -> Void = { text in
         NSPasteboard.general.clearContents()
@@ -32,7 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     /// The settings window, while there is one.
     var settingsWindow: NSWindow? { settingsWindowController?.window }
 
-    init(settingsViewModel: SettingsViewModel? = nil, roster: SlimeRoster? = nil, keepsakes: Keepsakes? = nil) {
+    init(settingsViewModel: SettingsViewModel? = nil, roster: SlimeRoster? = nil, keepsakes: Keepsakes? = nil, pocket: Pocket? = nil) {
+        self.pocket = pocket ?? Pocket(store: AppPaths.pocket)
         self.keepsakes = keepsakes ?? Keepsakes(file: AppPaths.keepsakes)
         self.roster = roster ?? SlimeRoster(preferences: .shared, defaults: .standard, stomachs: AppPaths.stomach)
         givenSettingsViewModel = settingsViewModel
@@ -85,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         }
 
         resumeDigestion()
+        resumeHolding()
         if roster.slimes.contains(where: { $0.preferences.job == .read }) { TextReader.prepare() }
         startHabitEngine(with: ProfileStore.shared.fetchActive() ?? PetProfile(name: "咪咪"))
         setupStatusItem()
@@ -386,8 +390,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         pet.nearestPet = { [weak self] point in self?.company.nearest(to: point) }
         pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }
         pet.onFilesOffered = { [weak self, weak slime] files in slime.flatMap { self?.wouldEat(files, $0) } ?? false }
-        pet.hasRoomForFiles = { [weak slime] in
-            slime.map { $0.preferences.job != .trash || $0.stomach.meals.count < Stomach.capacity } ?? false
+        pet.hasRoomForFiles = { [weak self, weak slime] in
+            guard let self, let slime else { return false }
+            return ![.trash, .hold].contains(slime.preferences.job) || self.hasRoom(slime)
+        }
+        pet.onPulled = { [weak self, weak slime] id in
+            guard let self else { return [] }
+            let files = self.pocket.files(in: id)
+            if files.isEmpty {
+                self.pocket.letGo([id])
+                slime?.pet?.scene.belly.finish(id)
+                slime?.pet?.say(self.speech.lostHold())
+            }
+            return files
+        }
+        pet.onPullEnded = { [weak self] id, taken in
+            // Taken or copied, it has done its part; the files are wherever they were put.
+            if taken { self?.pocket.letGo([id]) }
         }
         pet.onFilesDropped = { [weak self, weak slime, weak pet] files, point in
             guard let self, let slime, self.eat(files, at: point, slime) else { return false }
@@ -461,6 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             showError("它肚子里还有文件放不回去，所以先不能送走。")
             return
         }
+        pocket.letGo(pocket.bundles(of: slime.id).map(\.id))
         slime.pet?.dismiss()
         slime.pet = nil
         roster.remove(slime)
@@ -478,9 +498,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         return false
     }
 
+    /// Whether another thing fits in: what it digests and what it holds share the one belly.
+    private func hasRoom(_ slime: Slime) -> Bool {
+        slime.stomach.meals.count + pocket.bundles(of: slime.id).count < Stomach.capacity
+    }
+
     private func refusal(for file: URL, _ slime: Slime) -> Stomach.Refusal? {
         switch slime.preferences.job {
-        case .trash, .folder: break
+        case .trash: if !hasRoom(slime) { return .full }
+        case .folder: break
+        case .hold:
+            if !FileManager.default.fileExists(atPath: file.path) { return .missing }
+            if pocket.holds(file, for: slime.id) { return .alreadyHeld }
+            return hasRoom(slime) ? nil : .handsFull
         case .read, .pack:
             // These are only looked at: there is nothing to be afraid of but their not being there.
             if !FileManager.default.fileExists(atPath: file.path) { return .missing }
@@ -521,6 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
                 return self?.speech.packed(archive)
             }
             return true
+        case .hold: return hold(files.filter { refusal(for: $0, slime) == nil }, at: point, slime)
         }
         return digest(files, at: point, slime)
     }
@@ -528,6 +559,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     private func digest(_ files: [URL], at point: CGPoint, _ slime: Slime) -> Bool {
         var meals: [Stomach.Meal] = [], refusals: [Stomach.Refusal] = []
         for file in files {
+            if !hasRoom(slime) {
+                refusals.append(.full)
+                continue
+            }
             if let refusal = roster.slimes.contains(where: { $0 !== slime && $0.stomach.holds(file) }) ? .alreadyEaten : slime.stomach.refusal(for: file) {
                 refusals.append(refusal)
                 continue
@@ -553,6 +588,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         slime.refreshMeals()
         watchDigestion()
         return true
+    }
+
+    // MARK: - Holding files
+
+    private func hold(_ files: [URL], at point: CGPoint, _ slime: Slime) -> Bool {
+        guard let pet = slime.pet, let bundle = pocket.take(files, for: slime.id) else { return false }
+        let count = files.count
+        let icon = Belly.square(NSWorkspace.shared.icon(forFile: files[0].path))
+        pet.swallow([.init(id: bundle.id, picture: Belly.numbered(icon, count), eatenAt: Belly.kept, duration: 1)], at: point, chewing: false)
+        loadThumbnail(of: files[0], for: bundle.id, count: count, slime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + PetWindowController.swallowingTime(1)) { [weak self, weak slime] in
+            if let self { slime?.pet?.say(self.speech.holds(count)) }
+        }
+        return true
+    }
+
+    /// What they held when the app last stopped they still hold. The files are not looked at before
+    /// they are asked for: that could have the system ask for permission, out of the blue.
+    private func resumeHolding() {
+        for slime in roster.slimes {
+            for bundle in pocket.bundles(of: slime.id) {
+                guard let first = bundle.files.first else { continue }
+                let kind = first.isFolder ? .folder : UTType(filenameExtension: (first.path as NSString).pathExtension) ?? .data
+                let icon = Belly.square(NSWorkspace.shared.icon(for: kind))
+                slime.pet?.scene.hold(id: bundle.id, picture: Belly.numbered(icon, bundle.files.count), eatenAt: Belly.kept, duration: 1)
+            }
+        }
+    }
+
+    /// Has them hold on to these no longer.
+    private func letGo(_ ids: [UUID]) {
+        for slime in roster.slimes {
+            let own = pocket.bundles(of: slime.id).map(\.id).filter(ids.contains)
+            guard !own.isEmpty else { continue }
+            for id in own { slime.pet?.spitOut(id) }
+            slime.pet?.say(speech.letsGo())
+        }
+        pocket.letGo(ids)
+    }
+    @objc private func letGoOf(_ sender: NSMenuItem) { letGo(sender.representedObject as? [UUID] ?? []) }
+
+    private func addPocket(to menu: NSMenu, _ bundles: [Pocket.Bundle]) {
+        func option(_ title: String, _ bundles: [Pocket.Bundle]) -> NSMenuItem {
+            let option = item(title, action: #selector(letGoOf(_:)))
+            option.representedObject = bundles.map(\.id)
+            option.toolTip = "只是不再拿着，文件还在原来的地方"
+            return option
+        }
+        guard let first = bundles.first else { return }
+        if bundles.count == 1 {
+            menu.addItem(option("放下「\(PetSpeech.short(first.name, to: 24))」", [first]))
+        } else {
+            menu.addItem(submenu("放下", [option("全部", bundles), .separator()] + bundles.map { option(PetSpeech.short($0.name, to: 24), [$0]) }))
+        }
+        menu.addItem(.separator())
     }
 
     private static func icons(of files: [URL]) -> [CGImage?] {
@@ -799,7 +889,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         guard !arrivals.isEmpty, !roster.slimes.contains(where: { $0.pet?.isAsking == true }) else { return }
         // Rather one with room in its stomach, in case it is to be deleted.
         let idle = roster.slimes.filter { $0.pet?.isIdle == true }
-        guard let slime = idle.first(where: { $0.stomach.meals.count < Stomach.capacity }) ?? idle.first, let pet = slime.pet else {
+        guard let slime = idle.first(where: hasRoom) ?? idle.first, let pet = slime.pet else {
             return askLater()
         }
         let files = arrivals.next()
@@ -855,14 +945,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     }
 
     /// Shows what is in the file rather than its plain icon, where the system can.
-    private func loadThumbnail(for meal: Stomach.Meal, _ slime: Slime) {
-        let request = QLThumbnailGenerator.Request(fileAt: meal.current, size: CGSize(width: 96, height: 96), scale: 2,
+    private func loadThumbnail(for meal: Stomach.Meal, _ slime: Slime) { loadThumbnail(of: meal.current, for: meal.id, slime) }
+
+    private func loadThumbnail(of file: URL, for id: UUID, count: Int = 1, _ slime: Slime) {
+        let request = QLThumbnailGenerator.Request(fileAt: file, size: CGSize(width: 96, height: 96), scale: 2,
                                                    representationTypes: .thumbnail)
         request.iconMode = true
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak slime] thumbnail, _ in
             guard let image = thumbnail?.nsImage else { return }
             Task { @MainActor in
-                if let picture = Belly.square(image) { slime?.pet?.scene.belly.setPicture(picture, for: meal.id) }
+                if let picture = Belly.numbered(Belly.square(image), count) { slime?.pet?.scene.belly.setPicture(picture, for: id) }
             }
         }
     }
@@ -1011,6 +1103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     func populate(_ menu: NSMenu, for slime: Slime? = nil) {
         menu.autoenablesItems = false
         addStomach(to: menu, (slime.map { [$0] } ?? roster.slimes).flatMap(\.stomach.meals))
+        addPocket(to: menu, slime.map { pocket.bundles(of: $0.id) } ?? pocket.bundles)
         addKeepsakes(to: menu)
         let care = submenu("照顾", [
             item("喂食", action: #selector(feedPet)), item("玩耍", action: #selector(playWithPet)),
@@ -1088,6 +1181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         settingsViewModel.onSelectCharacter = { [weak self] character in
             self?.activate(character.id)
         }
+        settingsViewModel.onLetGo = { [weak self] id in self?.letGo([id]) }
         settingsViewModel.onSpitOut = { [weak self] id in self?.letOut([id]) }
         settingsViewModel.onCare = { [weak self] action in
             self?.care(action)

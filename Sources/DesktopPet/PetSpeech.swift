@@ -75,6 +75,8 @@ final class PetSpeech {
         case .missing: return "咦，我找不到这个文件。"
         case .locked: return "这个锁得太紧，咬不动……"
         case .noFolder: return "要送去的文件夹找不到了，去设置里重新选一个吧。"
+        case .alreadyHeld: return "这个我正拿着呢～"
+        case .handsFull: return "拿不下啦，先拖走几个吧～"
         case .noPicture: return "我只会认图片里的字～"
         case .alreadyThere: return "这个已经在要送去的地方啦～"
         }
@@ -148,6 +150,11 @@ final class PetSpeech {
     func unpacked(_ worked: Bool) -> String { worked ? "拆开啦，就放在旁边～" : "这个拆不开……" }
 
     func remembered(isLink: Bool) -> String { isLink ? "链接记住啦，右键找我要～" : "记住啦，右键找我要～" }
+    func holds(_ count: Int) -> String {
+        count > 1 ? "这 \(count) 个我拿好啦，要用时从我肚子里拖出来～" : "拿好啦，要用时从我肚子里拖出来～"
+    }
+    func letsGo() -> String { "放下啦，文件还在原来的地方～" }
+    func lostHold() -> String { "咦，原来的文件不见了……" }
     func copiedAgain() -> String { "给你，已经复制好啦～" }
     func tooLong() -> String { "太长啦，我记不住……" }
 
@@ -173,7 +180,7 @@ final class PetSpeech {
     }
 
     /// A file's name, short enough for a bubble or a menu: the middle goes, the ending stays.
-    static func short(_ name: String, to length: Int = 16) -> String {
+    nonisolated static func short(_ name: String, to length: Int = 16) -> String {
         guard name.count > length else { return name }
         let tail = min(6, length / 2)
         return name.prefix(length - tail - 1) + "…" + name.suffix(tail)

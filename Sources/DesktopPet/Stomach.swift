@@ -55,6 +55,10 @@ final class Stomach {
         case alreadyThere
         /// It is to read what is in it, and it is no picture.
         case noPicture
+        /// It is to hold it, and does already.
+        case alreadyHeld
+        /// It holds as much as it can.
+        case handsFull
     }
 
     enum Outcome: Equatable, Sendable {

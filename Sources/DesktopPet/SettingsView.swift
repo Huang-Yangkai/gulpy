@@ -432,12 +432,25 @@ private struct FilesPage: View {
             // Files that are sent on do not stay; there may be some left from before.
             if viewModel.job == .trash || !viewModel.meals.isEmpty { belly }
 
+            if !viewModel.held.isEmpty {
+                Section("替你拿着") {
+                    ForEach(viewModel.held) { bundle in
+                        LabeledContent {
+                            Button("放下") { viewModel.onLetGo?(bundle.id) }
+                        } label: {
+                            Text(bundle.name).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+            }
+
             Section {
                 Picker("喂它的文件", selection: $viewModel.job) {
                     Text("删除").tag(Job.trash)
                     Text("送到文件夹").tag(Job.folder)
                     Text("认字").tag(Job.read)
                     Text("打包").tag(Job.pack)
+                    Text("先拿着").tag(Job.hold)
                 }
                 .pickerStyle(.segmented)
                 switch viewModel.job {
@@ -448,7 +461,7 @@ private struct FilesPage: View {
                     } label: {
                         Named("消化一个要多久", "消化完进废纸篓。只影响之后吃的文件")
                     }
-                case .read, .pack: EmptyView()
+                case .read, .pack, .hold: EmptyView()
                 }
             } header: {
                 Text("吃下去之后")
@@ -501,6 +514,7 @@ private struct FilesPage: View {
         case .folder: return "把文件拖到它嘴边，马上就送到，一次多少个都行。"
         case .read: return "喂它截图或照片，它会认出里面的字并帮你复制好。图片不动，也不会上传。"
         case .pack: return "喂它文件，它会在旁边放一个压缩包；喂它压缩包，就帮你解开。原来的文件不动。"
+        case .hold: return "把文件交给它拿着，到了要用的地方，从它肚子里拖出来就行；一起拖进去的会一起出来，最多拿 \(Stomach.capacity) 份。在拖出来之前，文件一直留在原处。"
         }
     }
 

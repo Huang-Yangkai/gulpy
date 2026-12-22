@@ -17,6 +17,9 @@ public enum AppPaths {
     /// What the slimes have been told to remember (see `Keepsakes`), kept apart in the same way.
     static let keepsakes = root.appendingPathComponent(Bundle.main.bundleIdentifier == "dev.desktoppet.app" ? "Keepsakes.json" : "Keepsakes-dev.json")
 
+    /// What the slimes are holding (see `Pocket`): only where the files are, not the files.
+    static let pocket = root.appendingPathComponent(Bundle.main.bundleIdentifier == "dev.desktoppet.app" ? "Pocket.json" : "Pocket-dev.json")
+
     /// Character packs the user imported (as opposed to the ones bundled with the app).
     public static let characters: URL = {
         let url = root.appendingPathComponent("Characters", isDirectory: true)
