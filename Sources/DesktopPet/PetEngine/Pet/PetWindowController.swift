@@ -33,6 +33,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     var onSeeksCompany: (() -> Bool)?
     /// The pet a file at this place of the screen is meant for; `nil` where there is only this one.
     var nearestPet: ((CGPoint) -> PetWindowController?)?
+    /// Takes it onto other apps' windows.
+    private(set) lazy var climber = Climber(pet: self)
     /// How many there are on the desktop, itself included.
     var crowd: () -> Int = { 1 }
     /// The visit it is taking part in.
@@ -260,6 +262,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     public func hide() {
         cancelRoaming()
+        goHomeAtOnce()
         isHidden = true
         window.orderOut(nil)
         systemGlassView?.isHidden = true
@@ -308,13 +311,14 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         serverGlassView?.frame = hostView.bounds
         scene.size = size
         scene.relayout()
-        let feet = frame.minY + window.bodyInsets.bottom
+        let feet = frame.minY + window.bodyInsets.bottom, homeFeet = homeOrigin.y + window.bodyInsets.bottom
         window.bodyInsets = scene.bodyInsets
         window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: feet - window.bodyInsets.bottom))
         // The sheets are kept at the detail this size shows.
         if let character = scene.currentCharacter { glass?.loadLens(from: character, kept: scene.detail.kept) }
 
-        homeOrigin = window.frame.origin
+        homeOrigin = climber.perch == nil ? window.frame.origin
+            : CGPoint(x: homeOrigin.x + (frame.width - size.width) / 2, y: homeFeet - window.bodyInsets.bottom)
         persistHomeOrigin()
         scheduleRoam(after: 1.5)
 
@@ -936,7 +940,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
     var isOut: Bool { !isHidden }
     /// Whether it is just standing about, and may move of its own accord.
-    var isFree: Bool { isIdle && isRoamingEnabled && !roamingPaused && preferences.visits && meeting == nil }
+    var isFree: Bool { isIdle && climber.perch == nil && isRoamingEnabled && !roamingPaused && preferences.visits && meeting == nil }
     /// Whether nothing is going on with it.
     var isIdle: Bool {
         !isHidden && !isRoaming && !isPerformingActivity && !scene.isCarried && slideSpeed == nil && food == .none
@@ -968,6 +972,44 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         } else {
             completeActivityStep()
         }
+    }
+
+    // MARK: - On other windows
+
+    var visibleFrame: CGRect? { window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame }
+    /// Where it lives: on the ground, whatever it is sitting on at the moment.
+    var home: CGPoint { homeOrigin }
+    var canLeap: Bool { !isHidden && !scene.isCarried && food == .none && question == nil && meeting == nil && !spriteView.isPointerDown }
+
+    /// Where its window has its lower edge when its feet are at `y`.
+    func originY(standingAt y: CGFloat) -> CGFloat { y - window.bodyInsets.bottom }
+
+    /// Carried along with what it sits on.
+    func shift(by step: CGVector) {
+        roamTarget?.x += step.dx
+        window.setFrameOrigin(CGPoint(x: window.frame.minX + step.dx, y: window.frame.minY + step.dy))
+    }
+
+    /// Off the ground: until it has landed it does nothing else.
+    func beginLeap(for duration: TimeInterval) {
+        cancelRoaming()
+        isPerformingActivity = true
+        if climber.perch == nil { scene.setState(.carried) }
+        requestActiveFrameRate(for: duration)
+    }
+
+    func landed(falling: Bool) {
+        scene.playWobble(intensity: falling ? 1.2 : 0.8)
+        if falling { onSound?(.land) }
+        guard question == nil, meeting == nil, !scene.isCarried else { return }
+        completeActivityStep()
+    }
+
+    /// Without anyone seeing it get there.
+    private func goHomeAtOnce() {
+        guard climber.perch != nil || climber.isInTheAir else { return }
+        climber.letGo()
+        window.setFrameOrigin(homeOrigin)
     }
 
     // MARK: - Asking
@@ -1032,6 +1074,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     public func moveHome(to origin: CGPoint) {
         cancelRoaming()
+        climber.letGo()
         window.setFrameOrigin(origin)
         homeOrigin = window.frame.origin
         persistHomeOrigin()
@@ -1040,6 +1083,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     public func reconcileAfterScreenChange() {
         cancelRoaming()
+        goHomeAtOnce()
         window.setFrameOrigin(window.frame.origin)
         homeOrigin = window.frame.origin
         persistHomeOrigin()
@@ -1153,6 +1197,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             applyRestingState()
         case .dressesUp:
             dressUp()
+        case .climbs:
+            if !preferences.climbs { climber.fall() }
         case .name, .job, .digestedFolderPath, .digestionTime,
              .visits, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
@@ -1167,7 +1213,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     // MARK: - Frame rate
 
     /// Runs at full frame rate for a while, for a quick movement that is not a walk or a drag.
-    private func requestActiveFrameRate(for duration: TimeInterval) {
+    func requestActiveFrameRate(for duration: TimeInterval) {
         frameRateResetTask?.cancel()
         setPreferredFrameRate(Self.activeFrameRate)
         let task = DispatchWorkItem { [weak self] in self?.updateFrameRate() }
@@ -1199,6 +1245,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     private func beginUserDrag(at point: CGPoint) {
         cancelRoaming()
+        climber.letGo()
         strokes.reset()
         lastTouched = clock()
         slideSpeed = nil
@@ -1209,6 +1256,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
 
     private func endUserDrag() {
+        let homeBefore = homeOrigin
         homeOrigin = window.frame.origin
         persistHomeOrigin()
         // Let go: it drops back onto the ground and lands with a wobble. The sound waits for the
@@ -1236,6 +1284,13 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             self?.onSound?(.land)
         }
         if slideSpeed == nil { scheduleRoam(after: 2.5) }
+        guard preferences.climbs, !dizzy, abs(thrown) < Self.throwSpeed else { return }
+        climber.grab { [weak self] grabbed in
+            // Set down on a window it lives where it did before: it needs somewhere to fall to.
+            guard let self, grabbed else { return }
+            self.homeOrigin = homeBefore
+            self.persistHomeOrigin()
+        }
     }
 
     /// For checking what being carried looks like without a mouse: picks the pet up where a hand
@@ -1351,6 +1406,20 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     private func beginActivityBurst() {
         guard isRoamingEnabled, !roamingPaused, !isRoaming, !isPerformingActivity else { return }
+        if climber.perch != nil {
+            // It does not stay up there for good.
+            if Double.random(in: 0..<1) < 0.25 { return climber.getDown() }
+        } else if preferences.climbs, restingState == .idle, Double.random(in: 0..<1) < 0.25 {
+            climber.climb(within: CGFloat(preferences.roamRadius) * 1.5) { [weak self] started in
+                guard let self, !started, self.isRoamingEnabled, !self.roamingPaused, self.isIdle, self.meeting == nil else { return }
+                self.findSomethingToDo()
+            }
+            return
+        }
+        findSomethingToDo()
+    }
+
+    private func findSomethingToDo() {
         if onSeeksCompany?() == true { return }
         activitiesRemaining = Int.random(in: 1...2)
         beginNextActivity()
@@ -1430,7 +1499,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             dy: 0
         )
         let target = Self.boundedRoamTarget(
-            home: homeOrigin,
+            home: climber.perch == nil ? homeOrigin : window.frame.origin,
             requestedOffset: requested,
             visibleFrame: visible,
             windowSize: window.frame.size,
@@ -1491,7 +1560,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         if next.rounded() != shown { window.setFrameOrigin(NSPoint(x: next.rounded(), y: window.frame.minY)) }
         if isRoaming {
             roamPosition = window.frame.origin
-        } else if !scene.isCarried, !isPerformingActivity, abs(points) > 0.3 {
+        } else if !scene.isCarried, !isPerformingActivity, climber.perch == nil, abs(points) > 0.3 {
             // Thrown: wherever it comes to rest is its new place.
             homeOrigin = window.frame.origin
             slideSettleWork?.cancel()
@@ -1509,6 +1578,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     /// Where the pet's window may go along the screen (its left edge), as far as it moves itself.
     var groundRange: (CGFloat, CGFloat)? {
+        if let range = climber.range { return range }
         guard let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return nil }
         return PetWindow.horizontalRange(size: window.frame.size, insets: window.bodyInsets, in: visible)
     }
@@ -1538,6 +1608,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func displayLinkDidFire(_ displayLink: CADisplayLink) {
+        climber.update(at: displayLink.timestamp, buttonDown: NSEvent.pressedMouseButtons & 1 != 0)
         updateRoaming(at: displayLink.timestamp)
         updateSlide(at: displayLink.timestamp)
         if !pointerIsMadeUp {
@@ -1712,7 +1783,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         if let onArrival {
             self.onArrival = nil
             onArrival()
-        } else if isReturningHome {
+        } else if isReturningHome || climber.perch != nil {
             isReturningHome = false
             completeActivityStep()
             // Back home: it lands with a wobble (a slime's own landing is wobble enough).

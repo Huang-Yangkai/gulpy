@@ -183,6 +183,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
                     guard let self, self.roster.slimes.count > 1, let guest = self.roster.slimes[1].pet, let host = self.petController else { return }
                     print("visit:", self.company.visit(guest, host, for: encounter))
                 }
+            case "climb":
+                // Up onto a window as soon as there is one within reach.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    self?.petController?.climber.climb(within: 700) { print("climb:", $0) }
+                }
             case "answer":
                 // `--demo answer 1`: the question about a download is answered by itself, after a while.
                 let which = ProcessInfo.processInfo.arguments.dropFirst(index + 2).first.flatMap { Int($0) } ?? 0
@@ -365,6 +370,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         pet.onDoubleClick = { [weak self, weak slime] in self?.care(.play, for: slime) }
         pet.onSound = { [weak self] sound in self?.play(sound) }
         pet.onSeeksCompany = { [weak self, weak pet] in pet.flatMap { self?.company.seek($0) } ?? false }
+        pet.climber.taken = { [weak self, weak pet] in
+            self?.company.pets().filter { $0 !== pet && $0.isOut }.map(\.bodyFrame) ?? []
+        }
+        pet.climber.onFall = { [weak self, weak pet] in
+            guard let line = self?.speech.falling() else { return }
+            // Once it is down: a bubble does not go along with it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { pet?.say(line) }
+        }
         pet.crowd = { [weak self] in self?.company.pets().filter(\.isOut).count ?? 1 }
         pet.nearestPet = { [weak self] point in self?.company.nearest(to: point) }
         pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }

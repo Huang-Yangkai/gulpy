@@ -100,6 +100,9 @@ final class PetSpeech {
         }
     }
 
+    /// The window it sat on is gone. Not every time.
+    func falling() -> String? { Bool.random() ? Self.one(of: ["哎呀！", "窗口去哪了？", "屁股好痛……"]) : nil }
+
     /// Something has been downloaded.
     func asksAbout(_ files: [URL]) -> (title: String, detail: String) {
         guard files.count == 1 else { return ("下好了 \(files.count) 个文件，怎么办？", files.map(\.lastPathComponent).joined(separator: "、")) }
