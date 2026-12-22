@@ -693,9 +693,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     // MARK: - Settings window
 
     private func wireSettings() {
-        settingsViewModel.onPetGenerated = { [weak self] character in
-            self?.showGenerated(character)
-        }
         settingsViewModel.onSelectCharacter = { [weak self] character in
             self?.activate(character.id)
         }
@@ -743,20 +740,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === settingsWindowController?.window else { return }
         settingsWindowController = nil
-    }
-
-    /// Switches the desktop pet over to a freshly generated character.
-    private func showGenerated(_ character: PetCharacter) {
-        do {
-            for slime in roster.slimes { try slime.pet?.apply(character: character) }
-        } catch {
-            showError(error.localizedDescription)
-            return
-        }
-        // The new pet was just saved as the most recent profile; run on its habits from now on.
-        if let profile = ProfileStore.shared.fetchActive() {
-            startHabitEngine(with: profile)
-        }
     }
 
     @objc func hidePet() {

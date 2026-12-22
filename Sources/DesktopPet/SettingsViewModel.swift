@@ -6,17 +6,6 @@ import SwiftUI
 @MainActor
 @Observable
 final class SettingsViewModel {
-    // MARK: Generating a pet from photos
-
-    var petName: String = "咪咪"
-    var cartoonizerMode: CartoonizerMode = .local
-    var cloudEndpointURL: String = ""
-    var selectedSpecies: Species = .cat
-    var statusMessage: String = ""
-    var isProcessing: Bool = false
-    var hasCustomPet: Bool = false
-    var previewImage: NSImage?
-
     // MARK: Settings
 
     /// The slimes there are, once the app has them. Without, there are only the settings.
@@ -76,7 +65,7 @@ final class SettingsViewModel {
         get { Color(preferences.bodyColor ?? activeCharacter?.manifest.tintBaseColor.flatMap(NSColor.init(hex:)) ?? .white) }
         set { preferences.bodyColorHex = NSColor(newValue).hexString }
     }
-    /// Whether the pet on screen can have its body recoloured (packs made from photos cannot, yet).
+    /// Whether the pet on screen can have its body recoloured.
     var canRecolorBody: Bool { activeCharacter?.manifest.tintBaseColor != nil }
     /// Whether the pet is drawn as glass that refracts the desktop behind it.
     var refraction: Bool {
@@ -102,7 +91,6 @@ final class SettingsViewModel {
     }
 
     var onMoodChanged: ((PetState.Mood) -> Void)?
-    var onPetGenerated: ((PetCharacter) -> Void)?
     var onSelectCharacter: ((PetCharacter) -> Void)?
     var onCare: ((CareAction) -> Void)?
     var onSpitOut: ((UUID) -> Void)?
@@ -116,24 +104,12 @@ final class SettingsViewModel {
     /// What a slime is called: by the name of its looks until it is given one.
     func name(of preferences: PetPreferences) -> String { preferences.name ?? activeCharacter?.manifest.displayName ?? "" }
 
-    private let segmenter: LocalSegmenting
-    private let cartoonizer: Cartoonizing
-    private let assetBuilder: AssetBuilder
-    private let profileStore: ProfileStore
     private let characterStore: CharacterStore
 
     init(
-        segmenter: LocalSegmenting = LocalSegmenter(),
-        cartoonizer: Cartoonizing = Cartoonizer(),
-        assetBuilder: AssetBuilder = AssetBuilder(),
-        profileStore: ProfileStore? = nil,
         characterStore: CharacterStore? = nil,
         preferences: PetPreferences? = nil
     ) {
-        self.segmenter = segmenter
-        self.cartoonizer = cartoonizer
-        self.assetBuilder = assetBuilder
-        self.profileStore = profileStore ?? .shared
         self.characterStore = characterStore ?? CharacterStore()
         givenPreferences = preferences ?? .shared
     }
@@ -160,62 +136,6 @@ final class SettingsViewModel {
         needs = state
         if selectedMood != state.mood {
             selectedMood = state.mood
-        }
-    }
-
-    func resetState() {
-        petName = "咪咪"
-        selectedMood = .happy
-        cartoonizerMode = .local
-        cloudEndpointURL = ""
-        selectedSpecies = .cat
-        statusMessage = ""
-        isProcessing = false
-    }
-
-    // MARK: Generating a pet from photos
-
-    func generatePet(from sourceURL: URL) async {
-        isProcessing = true
-        statusMessage = "正在处理…"
-        previewImage = NSImage(contentsOf: sourceURL)
-        defer { isProcessing = false }
-
-        do {
-            let profile = PetProfile(
-                name: petName.isEmpty ? "咪咪" : petName,
-                species: selectedSpecies,
-                sourceImagePath: sourceURL.path,
-                isCustom: true,
-                cartoonizerMode: cartoonizerMode
-            )
-
-            let workDir = profileStore.atlasDirectory(for: profile.id)
-            let segmented = try await segmenter.segmentPet(from: sourceURL, outputDirectory: workDir)
-            cartoonizer.setCloudEndpoint(URL(string: cloudEndpointURL))
-            let cartoonURL = try await cartoonizer.cartoonize(segmented.cutoutURL, mode: cartoonizerMode)
-            _ = try assetBuilder.buildAtlas(from: cartoonURL, outputDirectory: workDir)
-
-            // The pet engine only understands character packs, so the generated frames become one.
-            let packDirectory = workDir.appendingPathComponent("Character", isDirectory: true)
-            try CharacterPackComposer.writePack(
-                id: "custom-" + profile.id.uuidString,
-                name: profile.name,
-                framesIn: workDir,
-                to: packDirectory
-            )
-
-            profile.spriteAtlasDirectory = workDir.path
-            profile.avatarAssetPath = cartoonURL.path
-            try profileStore.save(profile)
-            let character = try characterStore.importPackage(from: packDirectory)
-
-            reloadCharacters()
-            hasCustomPet = true
-            statusMessage = "生成成功！"
-            onPetGenerated?(character)
-        } catch {
-            statusMessage = "生成失败：\(error.localizedDescription)"
         }
     }
 }

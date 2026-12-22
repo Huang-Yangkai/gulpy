@@ -5,7 +5,7 @@ import AppKit
 struct SettingsView: View {
     /// The pages, in order. `--settings 2` opens the one with that number.
     enum Page: Int, CaseIterable, Identifiable {
-        case looks, behaviour, files, care, generator, general
+        case looks, behaviour, files, care, general
 
         var id: Int { rawValue }
 
@@ -15,7 +15,6 @@ struct SettingsView: View {
             case .behaviour: return "行为"
             case .files: return "吃文件"
             case .care: return "养成"
-            case .generator: return "形象生成"
             case .general: return "通用"
             }
         }
@@ -29,7 +28,6 @@ struct SettingsView: View {
             case .behaviour: return "figure.walk"
             case .files: return "doc.fill"
             case .care: return "heart.fill"
-            case .generator: return "wand.and.stars"
             case .general: return "gearshape.fill"
             }
         }
@@ -40,7 +38,6 @@ struct SettingsView: View {
             case .behaviour: return .orange
             case .files: return .blue
             case .care: return .pink
-            case .generator: return .teal
             case .general: return .gray
             }
         }
@@ -63,7 +60,7 @@ struct SettingsView: View {
                 // In line with the window's buttons, where the title would be.
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(page.title).font(.title2.bold())
-                    if viewModel.slimes.count > 1, page != .generator, page != .general {
+                    if viewModel.slimes.count > 1, page != .general {
                         Text(page.isAboutOne ? "只管「\(viewModel.name(of: viewModel.preferences))」" : "所有史莱姆共用")
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -85,7 +82,6 @@ struct SettingsView: View {
         case .behaviour: BehaviourPage(viewModel: viewModel)
         case .files: FilesPage(viewModel: viewModel)
         case .care: CarePage(viewModel: viewModel)
-        case .generator: GeneratorPage(viewModel: viewModel)
         case .general: GeneralPage(viewModel: viewModel)
         }
     }
@@ -598,64 +594,6 @@ private extension Personality {
         case .clingy: return "心情掉得快，最需要陪，一陪就开心。"
         case .independent: return "心情掉得慢，自己待着也没事。"
         }
-    }
-}
-
-// MARK: - 形象生成
-
-private struct GeneratorPage: View {
-    @Bindable var viewModel: SettingsViewModel
-
-    var body: some View {
-        Form {
-            Section("你的宠物") {
-                TextField("名字", text: $viewModel.petName)
-                Picker("物种", selection: $viewModel.selectedSpecies) {
-                    ForEach(Species.allCases) { species in
-                        Text(species.displayName).tag(species)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-
-            Section("照片") {
-                Picker("卡通化模式", selection: $viewModel.cartoonizerMode) {
-                    ForEach(CartoonizerMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                if viewModel.cartoonizerMode != .local {
-                    TextField("云端 API 地址", text: $viewModel.cloudEndpointURL)
-                }
-
-                LabeledContent {
-                    HStack {
-                        if viewModel.isProcessing { ProgressView().controlSize(.small) }
-                        MediaPicker { url in
-                            Task { await viewModel.generatePet(from: url) }
-                        }
-                        .fixedSize()
-                    }
-                } label: {
-                    Named("用照片生成", "选一张正面清晰、背景简单的")
-                }
-
-                if let image = viewModel.previewImage {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(height: 120)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .frame(maxWidth: .infinity)
-                }
-                if !viewModel.statusMessage.isEmpty {
-                    Text(viewModel.statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(viewModel.statusMessage.hasPrefix("生成失败") ? Color.red : Color.secondary)
-                }
-            }
-        }
-        .disabled(viewModel.isProcessing)
     }
 }
 

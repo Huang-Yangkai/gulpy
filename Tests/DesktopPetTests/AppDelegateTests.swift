@@ -6,7 +6,7 @@ final class AppDelegateTests: XCTestCase {
     @MainActor
     private func makeDelegate() throws -> AppDelegate {
         // The panel's view model with a store of its own, so that nothing of the user's is touched.
-        AppDelegate(settingsViewModel: SettingsViewModel(profileStore: try ProfileStore(inMemory: true)))
+        AppDelegate(settingsViewModel: SettingsViewModel())
     }
 
     @MainActor
@@ -48,7 +48,7 @@ final class AppDelegateTests: XCTestCase {
         let defaults = MemoryDefaults()
         let preferences = PetPreferences(defaults: defaults)
         preferences.careEnabled = false
-        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(profileStore: try ProfileStore(inMemory: true)),
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(),
                                    roster: SlimeRoster(preferences: preferences, defaults: defaults, stomachs: nil))
         let menu = NSMenu()
         delegate.populate(menu)

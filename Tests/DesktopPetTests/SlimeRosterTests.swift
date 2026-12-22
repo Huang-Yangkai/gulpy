@@ -134,7 +134,7 @@ final class SlimeRosterTests: XCTestCase {
         let preferences = PetPreferences(defaults: defaults)
         preferences.soundEnabled = false
         preferences.roamingEnabled = false
-        let model = SettingsViewModel(profileStore: try ProfileStore(inMemory: true), preferences: preferences)
+        let model = SettingsViewModel(preferences: preferences)
         let slimes = roster(defaults)
         slimes.first.preferences.soundEnabled = false
         let delegate = AppDelegate(settingsViewModel: model, roster: slimes)
@@ -171,7 +171,7 @@ final class SlimeRosterTests: XCTestCase {
     @MainActor
     func testOneThatIsLetGoIsLetGoOfInMemory() throws {
         let slimes = roster(MemoryDefaults())
-        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(profileStore: try ProfileStore(inMemory: true)), roster: slimes)
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(), roster: slimes)
         slimes.first.preferences.soundEnabled = false
         weak var pet: PetWindowController?
         try autoreleasepool {
@@ -187,7 +187,7 @@ final class SlimeRosterTests: XCTestCase {
     @MainActor
     func testTheSettingsAreAboutTheChosenOne() throws {
         let slimes = roster(MemoryDefaults())
-        let model = SettingsViewModel(profileStore: try ProfileStore(inMemory: true))
+        let model = SettingsViewModel()
         model.roster = slimes
         model.reloadCharacters()
         model.onAddSlime = { slimes.add() }

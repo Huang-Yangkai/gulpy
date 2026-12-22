@@ -65,25 +65,4 @@ final class ProfileStore {
         }
         try context.save()
     }
-
-    func applicationSupportDirectory() -> URL {
-        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("DesktopPet", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
-    func cacheDirectory() -> URL {
-        let url = applicationSupportDirectory().appendingPathComponent("Cache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
-    func atlasDirectory(for profileId: UUID) -> URL {
-        let url = applicationSupportDirectory()
-            .appendingPathComponent("Atlases", isDirectory: true)
-            .appendingPathComponent(profileId.uuidString, isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
 }
