@@ -18,6 +18,14 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     public enum Handling { case petted, dizzied, annoyed, dozedOff }
     public var onHandled: ((Handling) -> Void)?
 
+    /// Files are held over the pet: whether it would eat any of them.
+    public var onFilesOffered: (([URL]) -> Bool)?
+    /// Files were let go over its mouth, at a point of the window.
+    public var onFilesDropped: (([URL], CGPoint) -> Bool)?
+
+    /// Whether it has room for another file at all, before it is known what the file is.
+    public var hasRoomForFiles: (() -> Bool)?
+
     /// The sizes offered in the menu, as multiples of the normal size.
     public static let scales: [CGFloat] = [0.75, 1, 1.25, 1.5]
     /// Full frame rate, for walking, bouncing and dragging.
@@ -155,6 +163,25 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             self?.setScale((self?.scale ?? 1) * factor)
         }
         spriteView.onPointerDownChanged = { [weak self] _ in self?.updateFrameRate() }
+        spriteView.registerForDraggedTypes([.fileURL])
+        spriteView.onFilesOver = { [weak self] files in
+            guard let self, !self.isHidden, self.onFilesOffered?(files) == true else {
+                self?.turnDownFood()
+                return false
+            }
+            self.openMouth()
+            return true
+        }
+        spriteView.onFilesLeft = { [weak self] in
+            // Still close by, it goes on hoping (`updateFood`).
+            if self?.food == FoodWatch.none { self?.shutMouth() }
+        }
+        spriteView.onFilesDropped = { [weak self] files, point in
+            guard let self else { return false }
+            if self.onFilesDropped?(files, point) == true { return true }
+            self.shutMouth()
+            return false
+        }
         scene.onVisualStateChange = { [weak self] _ in self?.updateFrameRate() }
         scene.onQuickMotion = { [weak self] duration in self?.requestActiveFrameRate(for: duration + 0.1) }
         scene.onDrift = { [weak self] points in self?.slimeMoved(by: points) ?? 0 }
@@ -679,6 +706,137 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    // MARK: - Eating
+
+    /// A file about to be shown in the belly.
+    struct Morsel {
+        let id: UUID
+        let picture: CGImage?
+        let eatenAt: Date
+        let duration: TimeInterval
+    }
+
+    /// Something to eat is held in front of it: it stops where it is, mouth wide open, until the
+    /// file is let go or taken away.
+    private func openMouth() {
+        touched()
+        cancelRoaming()
+        isPerformingActivity = true
+        scene.setState(.eating)
+        scene.openBelly()
+        requestActiveFrameRate(for: 0.4)
+    }
+
+    /// What it makes of a file being dragged about on the screen.
+    enum FoodWatch { case none, seen, near }
+    private(set) var food = FoodWatch.none
+    /// The file being dragged is one it will not eat: it takes no more notice of it.
+    private var foodTurnedDown = false
+    private var foodLostAt: TimeInterval?
+    let fileDrags = FileDragWatcher()
+    /// How near a file has to come to be seen, and to have it open its mouth: from the middle of the
+    /// body, in points, beyond the body's own half width.
+    static let seesFoodWithin: CGFloat = 380
+    static let opensMouthWithin: CGFloat = 110
+
+    /// Watches a file being dragged about: from afar the pet stops and follows it with its eyes,
+    /// and when it comes near, it opens its mouth.
+    func updateFood(at time: TimeInterval, pointer: CGPoint, dragging: Bool) {
+        if !dragging {
+            foodTurnedDown = false
+            guard food != .none else { return }
+            // Let go: it may have been let go into its mouth, which the system tells a moment later.
+            let lost = foodLostAt ?? time
+            foodLostAt = lost
+            if time - lost > 0.4 { loseInterest() }
+            return
+        }
+        foodLostAt = nil
+        guard !foodTurnedDown, !isHidden, !scene.isCarried, !spriteView.isPointerDown, hasRoomForFiles?() ?? false else {
+            if food != .none { loseInterest() }
+            return
+        }
+        // Not with its mouth full, or while it is upset.
+        if food == .none, [PetVisualState.eating, .chewing, .dizzy, .annoyed].contains(scene.visualState) { return }
+        let middle = CGPoint(x: window.frame.midX, y: window.frame.minY + window.frame.height * 0.27)
+        let distance = hypot(pointer.x - middle.x, pointer.y - middle.y) - window.frame.width * 0.3
+        // Once taken notice of, it has to go a bit further to be lost again.
+        let sees = distance < Self.seesFoodWithin * (food == .none ? 1 : 1.15)
+        let opens = distance < Self.opensMouthWithin * (food == .near ? 1.25 : 1) || spriteView.hasFilesOver
+        let next: FoodWatch = opens ? .near : sees ? .seen : .none
+        guard next != food else { return }
+        if next == .none { loseInterest(); return }
+        food = next
+        scene.watchesPointer = true
+        if next == .near {
+            openMouth()
+        } else {
+            touched()
+            cancelRoaming()
+            isPerformingActivity = true
+            scene.setState(.idle)
+        }
+    }
+
+    private func loseInterest() {
+        food = .none
+        foodLostAt = nil
+        scene.watchesPointer = false
+        // Unless something else has begun meanwhile, which ends by itself.
+        if scene.visualState == .eating || scene.visualState == .idle { completeActivityStep() }
+    }
+
+    private func turnDownFood() {
+        foodTurnedDown = true
+        if food != .none { loseInterest() }
+    }
+
+    private func shutMouth() {
+        guard scene.visualState == .eating else { return }
+        completeActivityStep()
+    }
+
+    /// Eats what was let go at `point` of the window: in through the mouth one after the other,
+    /// then it chews for a while.
+    func swallow(_ morsels: [Morsel], at point: CGPoint) {
+        guard !morsels.isEmpty else { return }
+        food = .none
+        scene.watchesPointer = false
+        for (index, morsel) in morsels.enumerated() {
+            let delay = Double(index) * Belly.gap
+            scene.swallow(id: morsel.id, picture: morsel.picture, atWindow: point, eatenAt: morsel.eatenAt,
+                          duration: morsel.duration, delay: delay)
+            // Each one goes down with a gulp.
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay + Belly.intakeTime) { [weak self] in
+                self?.scene.playWobble(intensity: 0.8)
+                self?.onSound?(.squish)
+            }
+        }
+        let time = Double(morsels.count - 1) * Belly.gap + Belly.intakeTime + 0.08
+        playReaction(.eating, duration: time + 0.3)
+        DispatchQueue.main.asyncAfter(deadline: .now() + time) { [weak self] in
+            // Unless something else has come up, such as being picked up.
+            guard let self, self.scene.visualState == .eating else { return }
+            self.playReaction(.chewing, duration: 1.9)
+        }
+    }
+
+    /// Lets a file out again.
+    func spitOut(_ id: UUID) {
+        playReaction(.eating, duration: Belly.exitTime)
+        scene.belly.spitOut(id)
+        scene.playWobble(intensity: 0.9)
+        onSound?(.lift)
+    }
+
+    /// A file is digested: nothing is left of it, and up comes a little wind, or word that it has
+    /// been `sent` on its way.
+    func finishDigesting(_ id: UUID, sent: Bool = false) {
+        scene.belly.finish(id)
+        guard !isRoaming, !scene.isCarried, !isPerformingActivity else { return }
+        playReaction(.happy, duration: 1.0, effect: sent ? ("paperplane.fill", NSColor(hex: "#5AB8FF")!) : ("bubble.left.fill", NSColor(hex: "#BFF3DF")!))
+    }
+
     // MARK: - Roaming
 
     public func setRoamingEnabled(_ enabled: Bool) {
@@ -815,7 +973,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             if !preferences.showMessages { bubble.close() }
         case .keepsHours:
             applyRestingState()
-        case .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .personality, .launchAtLogin:
+        case .digestedToFolder, .digestedFolderPath, .digestionTime,
+             .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
         }
@@ -1193,6 +1352,11 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     @objc private func displayLinkDidFire(_ displayLink: CADisplayLink) {
         updateRoaming(at: displayLink.timestamp)
         updateSlide(at: displayLink.timestamp)
+        if !pointerIsMadeUp {
+            let buttonDown = NSEvent.pressedMouseButtons & 1 != 0
+            updateFood(at: displayLink.timestamp, pointer: NSEvent.mouseLocation,
+                       dragging: fileDrags.isDragging(buttonDown: buttonDown, ownPress: spriteView.isPointerDown, at: displayLink.timestamp))
+        }
         updateMousePassThrough()
         if !pointerIsMadeUp {
             updatePetting(at: displayLink.timestamp, pointer: NSEvent.mouseLocation,
@@ -1300,6 +1464,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     private func updateMousePassThrough() {
         let ignores: Bool
         if spriteView.shouldKeepReceivingMouseEvents {
+            ignores = false
+        } else if spriteView.hasFilesOver || food == .near {
+            // Anywhere near will do while a file is held out to it: the body itself is small. Set
+            // before the pointer gets here, so that the window is sure to be offered the file.
             ignores = false
         } else {
             let screenPoint = NSEvent.mouseLocation

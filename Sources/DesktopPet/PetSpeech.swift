@@ -58,6 +58,56 @@ final class PetSpeech {
         Self.one(of: Self.dizzyLines)
     }
 
+    // MARK: Files
+
+    func ate(_ names: [String], leftOver: Int) -> String {
+        if leftOver > 0 { return "只吃得下 \(names.count) 个，剩下的先放着～" }
+        if names.count == 1 { return Self.one(of: ["啊呜！「\(Self.short(names[0]))」好香～", "嚼嚼嚼……", "咕咚！吞下去啦～"]) }
+        return "啊呜！一口气吃了 \(names.count) 个～"
+    }
+
+    /// Why it will not eat what it is offered.
+    func refuses(_ refusal: Stomach.Refusal) -> String {
+        switch refusal {
+        case .full: return "肚子满了，等我消化一下……"
+        case .alreadyEaten: return "这个已经在我肚子里啦～"
+        case .precious: return "这个太重要了，我不敢吃！"
+        case .missing: return "咦，我找不到这个文件。"
+        case .locked: return "这个锁得太紧，咬不动……"
+        case .noFolder: return "要送去的文件夹找不到了，去设置里重新选一个吧。"
+        case .alreadyThere: return "这个已经在要送去的地方啦～"
+        }
+    }
+
+    func digested(_ outcome: Stomach.Outcome) -> String {
+        let name = Self.short(outcome.meal.name)
+        switch outcome {
+        case .digested(_, .trash): return "嗝～「\(name)」消化完了，在废纸篓里"
+        case .digested(_, .folder(let folder)): return "嗝～「\(name)」送到「\(Self.short(folder.lastPathComponent))」啦"
+        case .leftAlone: return "「\(name)」你好像还在用，还给你～"
+        case .failed(let meal, let place):
+            return "「\(name)」消化不了，" + (Self.isBack(meal, at: place) ? "还在原来的地方" : "给你放在桌面上了")
+        case .stuck: return "「\(name)」卡在肚子里了……重新打开我再试试"
+        }
+    }
+
+    func spatOut(_ files: [(meal: Stomach.Meal, place: URL)]) -> String {
+        guard let first = files.first else { return "吐不出来，卡住了……" }
+        if files.contains(where: { !Self.isBack($0.meal, at: $0.place) }) { return "呸！原来的文件夹不在了，给你放桌面上啦" }
+        return files.count == 1 ? "呸！「\(Self.short(first.meal.name))」放回原处啦～" : "呸呸！\(files.count) 个都放回原处啦～"
+    }
+
+    private static func isBack(_ meal: Stomach.Meal, at place: URL) -> Bool {
+        meal.url.deletingLastPathComponent().path == place.deletingLastPathComponent().path
+    }
+
+    /// A file's name, short enough for a bubble or a menu: the middle goes, the ending stays.
+    static func short(_ name: String, to length: Int = 16) -> String {
+        guard name.count > length else { return name }
+        let tail = min(6, length / 2)
+        return name.prefix(length - tail - 1) + "…" + name.suffix(tail)
+    }
+
     /// Says that a habit is due.
     func reminder(for habit: Habit) -> String {
         "到时间\(habit.title)啦"

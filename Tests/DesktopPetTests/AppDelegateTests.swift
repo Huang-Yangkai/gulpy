@@ -42,4 +42,12 @@ final class AppDelegateTests: XCTestCase {
         delegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: other))
         XCTAssertTrue(delegate.settingsWindow === window)
     }
+
+    @MainActor
+    func testTheMenuIsShort() throws {
+        let menu = NSMenu()
+        try makeDelegate().populate(menu)
+        XCTAssertEqual(menu.items.map(\.title), ["照顾", "设置…", "", "隐藏", "退出"])
+        XCTAssertEqual(menu.items[0].submenu?.items.map(\.title), ["喂食", "玩耍", "哄睡", "护理"])
+    }
 }

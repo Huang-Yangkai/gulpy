@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws everything visual for the default pet "果冻" (the jelly).
 
-  Sources/DesktopPet/Resources/Characters/jelly/spritesheet.png      17 poses in a 6x3 grid: the body only
+  Sources/DesktopPet/Resources/Characters/jelly/spritesheet.png      18 poses in a 6x3 grid: the body only
   Sources/DesktopPet/Resources/Characters/jelly/details.png           the same grid: face, blush and highlights
   Sources/DesktopPet/Resources/Characters/jelly/glass.png             the same grid: the body's surface alone (highlights), for real glass
   Sources/DesktopPet/Resources/Characters/jelly/lens.png              the same grid at half size: how each pose bends light
@@ -98,6 +98,9 @@ STATE_FRAMES = {
     "petted": [14],
     "annoyed": [15],
     "yawning": [16],
+    "eating": [17],
+    # Chewing: cheeks up and down between two faces that are there already.
+    "chewing": [14, 1],
 }
 # The cell the app shows for a moment, now and then, while the pet is idle: the eyes shut.
 BLINK_FRAME = 1
@@ -268,6 +271,8 @@ def mouth(kind, dx=0.0):
         return pth(f"M{n(x - 9)} {n(y + 6)} Q{n(x)} {n(y - 4)} {n(x + 9)} {n(y + 6)}", "none", INK, 5.5)
     if kind == "yawn":     # wide open, a tall oval
         return ell(x, y + 9, 13, 18, INK) + ell(x, y + 18, 8, 7, "#E8707F")
+    if kind == "gape":     # as wide as it goes, for something to be put in
+        return ell(x, y + 9, 25, 23, INK) + ell(x, y + 22, 15, 9, "#E8707F")
     if kind == "wavy":
         return pth(f"M{n(x - w / 2 - 2)} {n(y + 1)} q{n(w / 4)} -7 {n(w / 2)} 0 q{n(w / 4)} 7 {n(w / 2)} 0", "none", INK, 5.5)
     raise ValueError(kind)
@@ -313,6 +318,7 @@ FACES = {
     "petted": ("happy", "smile"),
     "annoyed": ("squeeze", "pout"),
     "yawning": ("blink", "yawn"),
+    "eating": ("wide", "gape"),
 }
 
 
@@ -373,6 +379,8 @@ POSES = [
     (dict(expr="petted", squash=(1.05, 0.95)), False),
     # Poked once too often: puffed up. A yawn: stretched up tall.
     (dict(expr="annoyed", squash=(1.06, 0.96)), False), (dict(expr="yawning", squash=(0.95, 1.07)), False),
+    # Its mouth wide open for a file.
+    (dict(expr="eating", squash=(0.97, 1.04)), False),
 ]
 
 

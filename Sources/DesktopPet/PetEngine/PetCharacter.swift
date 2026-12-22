@@ -4,7 +4,7 @@ import Foundation
 // Derived from OceanPet (MIT); see THIRD_PARTY_NOTICES.md.
 // Local changes: chat-only fields (persona, spoken name, wake words) were removed; the visual
 // states `hungry` and `bored` were added for the habit system, and `carried`, `dizzy`, `petted`,
-// `annoyed` and `yawning` for being handled and for the time of day; so were `blinkFrame` and the
+// `annoyed` and `yawning` for being handled and for the time of day, `eating` and `chewing` for files; so were `blinkFrame` and the
 // sheets for drawing the body as real glass (`glassSheet`, `lensSheet`).
 
 public struct PetGrid: Codable, Equatable {
@@ -93,6 +93,9 @@ public enum PetVisualState: String, Codable, CaseIterable {
     // Poked once too often, and a yawn.
     case annoyed
     case yawning
+    // Mouth wide open for a file, and munching on it.
+    case eating
+    case chewing
 }
 
 public struct PetCharacter: Identifiable, Equatable {

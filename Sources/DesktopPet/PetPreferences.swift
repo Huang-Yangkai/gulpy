@@ -33,7 +33,7 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours
+             keepsHours, digestedToFolder, digestedFolderPath, digestionTime
     }
 
     public static let scaleRange: ClosedRange<Double> = 0.5...2
@@ -112,6 +112,21 @@ public final class PetPreferences {
         didSet { if keepsHours != oldValue { changed(.keepsHours) } }
     }
 
+    // Eating files (see `Stomach`).
+    /// Whether digested files go to the folder below rather than to the Trash.
+    public var digestedToFolder: Bool {
+        didSet { if digestedToFolder != oldValue { changed(.digestedToFolder) } }
+    }
+    /// The folder chosen for them. Kept while the Trash is in use, so that it need not be chosen again.
+    public var digestedFolderPath: String? {
+        didSet { if digestedFolderPath != oldValue { changed(.digestedFolderPath) } }
+    }
+    /// How long a file takes to digest, in seconds: one of `digestionTimes`.
+    public var digestionTime: Double {
+        didSet { if digestionTime != oldValue { changed(.digestionTime) } }
+    }
+    public static let digestionTimes: [Double] = [10, 60, 600, 1800, 3600]
+
     private let defaults: UserDefaults
     private var observers: [UUID: (Key) -> Void] = [:]
 
@@ -144,6 +159,9 @@ public final class PetPreferences {
         glassUsesScreenCapture = flag(.glassUsesScreenCapture) ?? false
         showMessages = flag(.showMessages) ?? true
         keepsHours = flag(.keepsHours) ?? true
+        digestedToFolder = flag(.digestedToFolder) ?? false
+        digestedFolderPath = defaults.object(forKey: Self.defaultsKey(.digestedFolderPath)) as? String
+        digestionTime = number(.digestionTime).flatMap { Self.digestionTimes.contains($0) ? $0 : nil } ?? 600
     }
 
     /// Sets the size, keeping it inside `scaleRange`.
@@ -204,6 +222,10 @@ public final class PetPreferences {
         case .glassUsesScreenCapture: defaults.set(glassUsesScreenCapture, forKey: name)
         case .showMessages: defaults.set(showMessages, forKey: name)
         case .keepsHours: defaults.set(keepsHours, forKey: name)
+        case .digestedToFolder: defaults.set(digestedToFolder, forKey: name)
+        case .digestedFolderPath:
+            if let digestedFolderPath { defaults.set(digestedFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
+        case .digestionTime: defaults.set(digestionTime, forKey: name)
         }
         for handler in observers.values { handler(key) }
     }

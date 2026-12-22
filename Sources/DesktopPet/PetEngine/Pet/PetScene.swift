@@ -912,6 +912,19 @@ public final class PetScene: SKScene {
         let top = sprite.convert(CGPoint(x: corner.x, y: corner.y + height), to: self)
         // The shape is read back from the sprite rather than from the soft body, so that the glass
         // is always in the very shape the body is drawn in: at rest that is the artwork's own.
+        let grid = drawnGrid()
+        return GlassPose(
+            grid: grid,
+            cell: currentCell,
+            origin: origin,
+            xAxis: CGVector(dx: right.x - origin.x, dy: right.y - origin.y),
+            yAxis: CGVector(dx: top.x - origin.x, dy: top.y - origin.y),
+            body: CGRect(x: bodyRect.x, y: bodyRect.y, width: bodyRect.width, height: bodyRect.height)
+        )
+    }
+
+    /// The shape the body is drawn in: for each point of the grid, where it is and where it rests.
+    private func drawnGrid() -> [SIMD4<Float>] {
         var grid: [SIMD4<Float>] = []
         if let warp = sprite.warpGeometry as? SKWarpGeometryGrid {
             for index in 0..<warp.vertexCount {
@@ -926,14 +939,49 @@ public final class PetScene: SKScene {
                 }
             }
         }
-        return GlassPose(
-            grid: grid,
-            cell: currentCell,
-            origin: origin,
-            xAxis: CGVector(dx: right.x - origin.x, dy: right.y - origin.y),
-            yAxis: CGVector(dx: top.x - origin.x, dy: top.y - origin.y),
-            body: CGRect(x: bodyRect.x, y: bodyRect.y, width: bodyRect.width, height: bodyRect.height)
-        )
+        return grid
+    }
+
+    // MARK: - Belly
+
+    /// The files it has eaten, to be seen through the body.
+    let belly = Belly()
+
+    /// Gets ready to be fed. A pet that never eats has no belly in its scene at all.
+    func openBelly() {
+        if belly.root.parent == nil { addChild(belly.root) }
+        belly.warmUp()
+    }
+
+    /// Takes in a file dropped at a point of the window. See `Belly`.
+    func swallow(id: UUID, picture: CGImage?, atWindow point: CGPoint, eatenAt: Date, duration: TimeInterval, delay: TimeInterval = 0) {
+        openBelly()
+        belly.swallow(id: id, picture: picture, from: convertPoint(fromView: point), eatenAt: eatenAt, duration: duration, delay: delay)
+    }
+
+    /// Has a file in the belly that has been there for a while already.
+    func hold(id: UUID, picture: CGImage?, eatenAt: Date, duration: TimeInterval) {
+        openBelly()
+        belly.hold(id: id, picture: picture, eatenAt: eatenAt, duration: duration)
+    }
+
+    private func updateBelly(_ currentTime: TimeInterval) {
+        guard !belly.isQuiet, sprite.size.width > 0, sprite.size.height > 0 else { return }
+        let grid = drawnGrid(), anchor = sprite.anchorPoint, frame = sprite.size
+        let middle = CGFloat(bodyRect.x + bodyRect.width / 2), base = CGFloat(bodyRect.y)
+        // Solid enough to be made out even in a pet that is nearly clear.
+        belly.root.alpha = 0.45 + 0.55 * shadowOpacity
+        belly.update(currentTime, place: Belly.Place(
+            point: { [self] point in
+                let unit = CGPoint(x: middle + point.x * bodyHeight / frame.width, y: base + point.y * bodyHeight / frame.height)
+                let drawn = BodyOutlines.moved(unit, through: grid, columns: jelly.columns, rows: jelly.rows)
+                return sprite.convert(CGPoint(x: (drawn.x - anchor.x) * frame.width, y: (drawn.y - anchor.y) * frame.height), to: self)
+            },
+            bodyHeight: bodyHeight,
+            angle: sprite.zRotation,
+            windowOrigin: view?.window?.frame.origin ?? .zero,
+            tint: glassTint ?? .white
+        ))
     }
 
     /// Frame points to scene points: a straight-on change of place, size and turning.
@@ -1070,13 +1118,12 @@ public final class PetScene: SKScene {
     /// Where the face should be, in the sprite's own coordinates, for a cursor at `cursor` (screen
     /// coordinates) and a pet whose face is at `face` (scene coordinates). Zero when the cursor is
     /// out of reach.
-    static func lookOffset(cursor: CGPoint, face: CGPoint, bodySize: CGSize) -> CGPoint {
+    static func lookOffset(cursor: CGPoint, face: CGPoint, bodySize: CGSize, reach: CGFloat = 280) -> CGPoint {
         let center = face
         let delta = CGVector(dx: cursor.x - center.x, dy: cursor.y - center.y)
         let distance = hypot(delta.dx, delta.dy)
         guard distance > 12 else { return .zero }
         // Turns further away the farther the cursor is, up to a point; past its reach it looks ahead again.
-        let reach: CGFloat = 280
         let strength = min(distance / 90, 1) * (distance <= reach ? 1 : max(0, 1 - (distance - reach) / 120))
         guard strength > 0 else { return .zero }
         return CGPoint(
@@ -1084,6 +1131,9 @@ public final class PetScene: SKScene {
             y: delta.dy / distance * lookRange.y * bodySize.height * strength
         )
     }
+
+    /// Whether it keeps its eyes on the pointer, however far off: there is a file on it.
+    var watchesPointer = false
 
     /// Moves the face a little towards where it should be looking. Called every frame.
     func look(currentTime: TimeInterval, cursor: CGPoint) {
@@ -1094,6 +1144,10 @@ public final class PetScene: SKScene {
         if let scriptedGlance {
             target = CGPoint(x: scriptedGlance.x * Self.lookRange.x * 1.2 * sprite.size.width,
                              y: scriptedGlance.y * Self.lookRange.y * sprite.size.height)
+        } else if watchesPointer {
+            // It has eyes for nothing else, and follows it as far as it can turn.
+            target = Self.lookOffset(cursor: cursor, face: face, bodySize: sprite.size, reach: .infinity)
+            target = CGPoint(x: target.x * 1.3, y: target.y * 1.3)
         } else if visualState == .idle || visualState == .happy || visualState == .talking || visualState == .confused
             || visualState == .hungry || visualState == .bored || visualState == .carried || visualState == .annoyed {
             target = Self.lookOffset(cursor: cursor, face: face, bodySize: sprite.size)
@@ -1123,6 +1177,7 @@ public final class PetScene: SKScene {
         updateBlink(currentTime)
         updateJelly(currentTime: currentTime)
         look(currentTime: currentTime, cursor: NSEvent.mouseLocation)
+        updateBelly(currentTime)
         onFrame?()
         guard eyeVisibleStates.contains(visualState.rawValue),
               eyeTrackingConfig != nil,

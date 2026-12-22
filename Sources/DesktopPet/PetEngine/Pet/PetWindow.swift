@@ -4,8 +4,10 @@ public final class PetWindow: NSPanel {
     /// The window at normal size; every other size is a multiple of it.
     public static let contentSize = NSSize(width: 210, height: 230)
     private static let edgeInset: CGFloat = 8
-    /// Where the pet floats while "always on top" is on: above ordinary windows and menus.
-    public static let alwaysOnTopLevel = NSWindow.Level(Int(CGWindowLevelForKey(.screenSaverWindow)))
+    /// Where the pet floats while "always on top" is on: above ordinary windows and menus, but just
+    /// below what is being dragged. Higher up, files dragged over it would never be offered to it,
+    /// and would vanish behind it.
+    public static let alwaysOnTopLevel = NSWindow.Level(Int(CGWindowLevelForKey(.draggingWindow)) - 1)
 
     public init(contentView: NSView, origin: CGPoint, size: NSSize = PetWindow.contentSize) {
         super.init(

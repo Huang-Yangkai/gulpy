@@ -10,6 +10,10 @@ public enum AppPaths {
         return url
     }()
 
+    /// Where the files the pet has eaten are kept until they are digested. A build run by itself, as
+    /// while working on the app, has a folder of its own: it must not digest what the pet has eaten.
+    static let stomach = root.appendingPathComponent(Bundle.main.bundleIdentifier == "dev.desktoppet.app" ? "Stomach" : "Stomach-dev", isDirectory: true)
+
     /// Character packs the user imported (as opposed to the ones bundled with the app).
     public static let characters: URL = {
         let url = root.appendingPathComponent("Characters", isDirectory: true)

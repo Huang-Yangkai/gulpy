@@ -26,6 +26,38 @@ final class SettingsViewModel {
     var selectedCharacterID: String = ""
     /// The pet's needs, forwarded from the habit engine.
     private(set) var needs = PetState()
+    /// What is in its stomach, kept up to date by `AppDelegate`.
+    var meals: [Stomach.Meal] = []
+    /// Asks the user for a folder. Tests bring their own.
+    var askForFolder: (URL?) -> URL? = { current in
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = current
+        panel.prompt = "选这个文件夹"
+        panel.message = "消化完的文件会送到这里"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+    /// Whether digested files go to a folder. Switched on with none chosen yet, it asks for one, and
+    /// stays as it was if none is given.
+    var digestedToFolder: Bool {
+        get { preferences.digestedToFolder }
+        set {
+            if newValue, digestedFolder == nil, !chooseFolder() { return }
+            preferences.digestedToFolder = newValue
+        }
+    }
+    /// The chosen folder, if it is (still) there.
+    var digestedFolder: URL? {
+        preferences.digestedFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }.flatMap { Stomach.isFolder($0) ? $0 : nil }
+    }
+    @discardableResult
+    func chooseFolder() -> Bool {
+        guard let folder = askForFolder(digestedFolder) else { return false }
+        preferences.digestedFolderPath = folder.path
+        return true
+    }
     /// The pet's current mood. Setting it by hand only previews a look until the next update.
     var selectedMood: PetState.Mood = .happy {
         didSet {
@@ -65,6 +97,7 @@ final class SettingsViewModel {
     var onPetGenerated: ((PetCharacter) -> Void)?
     var onSelectCharacter: ((PetCharacter) -> Void)?
     var onCare: ((CareAction) -> Void)?
+    var onSpitOut: ((UUID) -> Void)?
 
     private let segmenter: LocalSegmenting
     private let cartoonizer: Cartoonizing

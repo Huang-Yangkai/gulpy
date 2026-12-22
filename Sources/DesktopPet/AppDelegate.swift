@@ -1,4 +1,5 @@
 import Cocoa
+import QuickLookThumbnailing
 import ServiceManagement
 import SpriteKit
 import SwiftUI
@@ -24,6 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     private var statusItem: NSStatusItem?
     private var habitEngine: HabitEngine?
     private let speech = PetSpeech()
+    private let stomach = Stomach(root: AppPaths.stomach)
+    /// Asked for at launch (`--digest`), in place of the setting.
+    private var digestionOverride: TimeInterval?
+    /// Looks whether anything is digested, while there is something in the stomach.
+    private var digestionTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let character = characterStore.active else {
@@ -39,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             pet.onDoubleClick = { [weak self] in self?.care(.play) }
             pet.onSound = { [weak self] sound in self?.play(sound) }
             pet.onHandled = { [weak self] handling in self?.handled(handling) }
+            pet.onFilesOffered = { [weak self] files in self?.wouldEat(files) ?? false }
+            pet.hasRoomForFiles = { [weak self] in (self?.stomach.meals.count ?? 0) < Stomach.capacity }
+            pet.onFilesDropped = { [weak self] files, point in self?.eat(files, at: point) ?? false }
             pet.menuProvider = { [weak self] in
                 let menu = NSMenu(title: "DesktopPet")
                 self?.populate(menu)
@@ -60,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             return
         }
 
+        resumeDigestion()
         startHabitEngine(with: ProfileStore.shared.fetchActive() ?? PetProfile(name: "咪咪"))
         setupStatusItem()
         wireSettings()
@@ -80,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         )
 
         // Handy while working on the panel: `open -a DesktopPet --args --settings [page]`
-        // opens it at launch, optionally on a given page (0 = 外观, 1 = 行为, 2 = 养成 …).
+        // opens it at launch, optionally on a given page (see `SettingsView.Page`).
         // And `--care feed|play|sleep|groom` does that once, shortly after launch, to see how it reacts.
         if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--care"),
            index + 1 < ProcessInfo.processInfo.arguments.count,
@@ -165,6 +175,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
            index + 1 < ProcessInfo.processInfo.arguments.count,
            ProcessInfo.processInfo.arguments[index + 1] == "refraction" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.petController?.showPatternThroughGlass() }
+        }
+
+        // `--digest 20` has files digested in that many seconds, and `--demo eat <file>…` feeds it those.
+        // They are the real files: they do end up in the Trash.
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--digest"),
+           let seconds = ProcessInfo.processInfo.arguments.dropFirst(index + 1).first.flatMap({ Double($0) }) {
+            digestionOverride = seconds
+        }
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--demo"),
+           ProcessInfo.processInfo.arguments.dropFirst(index + 1).first == "eat" {
+            let files = ProcessInfo.processInfo.arguments.dropFirst(index + 2).prefix { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let pet = self?.petController, pet.spriteView.onFilesOver?(files) == true else { return }
+                let point = CGPoint(x: pet.window.frame.width * 0.62, y: pet.window.frame.height * 0.6)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { _ = pet.spriteView.onFilesDropped?(files, point) }
+                // `--shake`: then it is swung about, and spits the first one out again.
+                guard ProcessInfo.processInfo.arguments.contains("--shake") else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { pet.demoCarry() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                    guard let self, let meal = self.stomach.meals.first else { return }
+                    let item = NSMenuItem()
+                    item.representedObject = meal.id
+                    self.spitOut(item)
+                }
+            }
         }
 
         // `--system-glass [regular]` draws the glass the system's own way, which takes in what is behind
@@ -274,6 +309,140 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         }
     }
 
+    // MARK: - Eating files
+
+    /// Whether the pet would eat any of these. If not, it says why.
+    private func wouldEat(_ files: [URL]) -> Bool {
+        readStomachSettings()
+        let refusals = files.map { stomach.refusal(for: $0) }
+        if refusals.contains(nil) { return true }
+        if let refusal = refusals.compactMap({ $0 }).first { petController?.say(speech.refuses(refusal)) }
+        return false
+    }
+
+    /// Eats as many of the files as it will and has room for. Until they are digested it keeps
+    /// them (see `Stomach`).
+    private func eat(_ files: [URL], at point: CGPoint) -> Bool {
+        readStomachSettings()
+        var meals: [Stomach.Meal] = [], refusals: [Stomach.Refusal] = []
+        for file in files {
+            switch stomach.eat(file) {
+            case .success(let meal): meals.append(meal)
+            case .failure(let refusal): refusals.append(refusal)
+            }
+        }
+        guard !meals.isEmpty, let pet = petController else { return false }
+        pet.swallow(meals.map {
+            .init(id: $0.id, picture: Belly.square(NSWorkspace.shared.icon(forFile: $0.current.path)), eatenAt: $0.eatenAt, duration: $0.duration)
+        }, at: point)
+        meals.forEach(loadThumbnail)
+        habitEngine?.feed()
+        let names = meals.map(\.name)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(meals.count) * Belly.gap + 0.5) { [weak self] in
+            guard let self else { return }
+            // Something it would not touch is worth more words than being full.
+            let line = refusals.first { $0 != .full }.map(self.speech.refuses) ?? self.speech.ate(names, leftOver: refusals.count)
+            self.petController?.say(line)
+        }
+        watchDigestion()
+        settingsViewModel.meals = stomach.meals
+        return true
+    }
+
+    /// What was in its stomach when the app last stopped is still there.
+    private func resumeDigestion() {
+        guard let pet = petController else { return }
+        let meals = stomach.resume()
+        guard !meals.isEmpty else { return }
+        for meal in meals {
+            pet.scene.hold(id: meal.id, picture: Belly.square(NSWorkspace.shared.icon(forFile: meal.current.path)),
+                           eatenAt: meal.eatenAt, duration: meal.duration)
+        }
+        meals.forEach(loadThumbnail)
+        settingsViewModel.meals = meals
+        watchDigestion()
+    }
+
+    private func readStomachSettings() {
+        stomach.digestionTime = digestionOverride ?? preferences.digestionTime
+        // Without a folder there is still somewhere meant for it: it then refuses, and says why.
+        stomach.destination = preferences.digestedToFolder
+            ? .folder(URL(fileURLWithPath: preferences.digestedFolderPath ?? "/dev/null")) : .trash
+    }
+
+    /// Shows what is in the file rather than its plain icon, where the system can.
+    private func loadThumbnail(for meal: Stomach.Meal) {
+        let request = QLThumbnailGenerator.Request(fileAt: meal.current, size: CGSize(width: 96, height: 96), scale: 2,
+                                                   representationTypes: .thumbnail)
+        request.iconMode = true
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] thumbnail, _ in
+            guard let image = thumbnail?.nsImage else { return }
+            Task { @MainActor in
+                if let picture = Belly.square(image) { self?.petController?.scene.belly.setPicture(picture, for: meal.id) }
+            }
+        }
+    }
+
+    private func watchDigestion() {
+        guard digestionTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.digest() }
+        }
+        timer.tolerance = 0.3
+        RunLoop.main.add(timer, forMode: .common)
+        digestionTimer = timer
+    }
+
+    private func digest() async {
+        readStomachSettings()
+        for outcome in await stomach.digest() {
+            if case .digested(let meal, let destination) = outcome {
+                petController?.finishDigesting(meal.id, sent: destination != .trash)
+            } else {
+                petController?.spitOut(outcome.meal.id)
+            }
+            petController?.say(speech.digested(outcome))
+        }
+        endDigestionIfEmpty()
+    }
+
+    private func endDigestionIfEmpty() {
+        settingsViewModel.meals = stomach.meals
+        guard stomach.isEmpty else { return }
+        digestionTimer?.invalidate()
+        digestionTimer = nil
+    }
+
+    /// Spits out the file the menu item stands for, or all of them.
+    @objc private func spitOut(_ sender: NSMenuItem) {
+        letOut((sender.representedObject as? UUID).map { [$0] } ?? stomach.meals.map(\.id))
+    }
+
+    private func letOut(_ wanted: [UUID]) {
+        guard !wanted.isEmpty else { return }
+        let files = wanted.compactMap { stomach.spitOut($0) }
+        for file in files { petController?.spitOut(file.meal.id) }
+        petController?.say(speech.spatOut(files))
+        endDigestionIfEmpty()
+    }
+
+    /// What is in its stomach, to be had back.
+    private func addStomach(to menu: NSMenu) {
+        func spitOutItem(_ title: String, _ meal: Stomach.Meal?) -> NSMenuItem {
+            let option = item(title, action: #selector(spitOut(_:)))
+            option.representedObject = meal?.id
+            return option
+        }
+        guard let first = stomach.meals.first else { return }
+        if stomach.meals.count == 1 {
+            menu.addItem(spitOutItem("吐出「\(PetSpeech.short(first.name))」", first))
+        } else {
+            let names = stomach.meals.map { spitOutItem(PetSpeech.short($0.name, to: 24), $0) }
+            menu.addItem(submenu("吐出来", [spitOutItem("全部", nil), .separator()] + names))
+        }
+        menu.addItem(.separator())
+    }
+
     private func play(_ sound: PetSound) {
         guard preferences.soundEnabled else { return }
         PetSoundPlayer.play(sound, volume: preferences.soundVolume)
@@ -283,11 +452,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     @objc private func playWithPet() { care(.play) }
     @objc private func putPetToSleep() { care(.sleep) }
     @objc private func groomPet() { care(.groom) }
-
-    @objc private func selectCharacter(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        activate(id)
-    }
 
     /// Switches the pet on screen to another character.
     private func activate(_ id: String) {
@@ -349,74 +513,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         populate(menu)
     }
 
-    private func populate(_ menu: NSMenu) {
+    /// Only what is done to the pet itself; how it looks and behaves is in the settings.
+    func populate(_ menu: NSMenu) {
         menu.autoenablesItems = false
-        menu.addItem(item("喂食", action: #selector(feedPet)))
-        menu.addItem(item("玩耍", action: #selector(playWithPet)))
-        menu.addItem(item("哄睡", action: #selector(putPetToSleep)))
-        menu.addItem(item("护理", action: #selector(groomPet)))
-
+        addStomach(to: menu)
+        menu.addItem(submenu("照顾", [
+            item("喂食", action: #selector(feedPet)), item("玩耍", action: #selector(playWithPet)),
+            item("哄睡", action: #selector(putPetToSleep)), item("护理", action: #selector(groomPet)),
+        ]))
+        menu.addItem(item("设置…", action: #selector(openSettingsFromMenu), key: ","))
         menu.addItem(.separator())
-        menu.addItem(charactersItem())
-        menu.addItem(sizesItem())
-        let roaming = item("在附近走动", action: #selector(toggleRoaming))
-        roaming.state = preferences.roamingEnabled ? .on : .off
-        menu.addItem(roaming)
-        let refraction = item("折射身后的画面", action: #selector(toggleRefraction))
-        refraction.state = preferences.refractionEnabled ? .on : .off
-        menu.addItem(refraction)
-
-        menu.addItem(.separator())
-        menu.addItem(item("设置…", action: #selector(openSettings), key: ","))
-        menu.addItem(item("隐藏", action: #selector(hidePet), key: "h"))
-        menu.addItem(item("显示", action: #selector(showPet)))
-        menu.addItem(.separator())
+        let isShown = petController?.window.isVisible ?? true
+        menu.addItem(item(isShown ? "隐藏" : "显示", action: isShown ? #selector(hidePet) : #selector(showPet)))
         menu.addItem(item("退出", action: #selector(terminate), key: "q"))
+    }
+
+    @objc private func openSettingsFromMenu() { openSettings() }
+
+    private func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: title)
+        menu.autoenablesItems = false
+        for option in items { menu.addItem(option) }
+        item.submenu = menu
+        return item
     }
 
     private func item(_ title: String, action: Selector, key: String = "") -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.target = self
         return item
-    }
-
-    private func charactersItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "形象", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "形象")
-        for character in characterStore.characters {
-            let option = self.item(character.manifest.displayName, action: #selector(selectCharacter(_:)))
-            option.representedObject = character.id
-            option.state = character.id == characterStore.active?.id ? .on : .off
-            submenu.addItem(option)
-        }
-        item.submenu = submenu
-        return item
-    }
-
-    private func sizesItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "大小")
-        for (label, scale) in zip(["小", "中", "大", "特大"], PetWindowController.scales) {
-            let option = self.item(label, action: #selector(selectScale(_:)))
-            option.representedObject = scale
-            option.state = abs(preferences.scale - Double(scale)) < 0.001 ? .on : .off
-            submenu.addItem(option)
-        }
-        item.submenu = submenu
-        return item
-    }
-
-    @objc private func selectScale(_ sender: NSMenuItem) {
-        guard let scale = sender.representedObject as? CGFloat else { return }
-        petController?.setScale(scale)
-    }
-
-    @objc private func toggleRoaming() {
-        preferences.roamingEnabled.toggle()
-    }
-
-    @objc private func toggleRefraction() {
-        preferences.refractionEnabled.toggle()
     }
 
     // MARK: - Preferences handled here
@@ -459,12 +585,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         settingsViewModel.onSelectCharacter = { [weak self] character in
             self?.activate(character.id)
         }
+        settingsViewModel.onSpitOut = { [weak self] id in self?.letOut([id]) }
         settingsViewModel.onCare = { [weak self] action in
             self?.care(action)
         }
     }
 
-    @objc func openSettings(page: Int = 0) {
+    func openSettings(page: Int = 0) {
         presentSettings(page: page)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -473,7 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     func presentSettings(page: Int = 0) {
         if settingsWindowController == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 520, height: 740),
+                contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
@@ -482,8 +609,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             // The window object outlives its closing: the delegate is what lets it go.
             window.isReleasedWhenClosed = false
             window.delegate = self
-            // Tall enough for the longest page; it can be made larger, but not smaller than this.
-            window.contentMinSize = NSSize(width: 520, height: 640)
+            // Tall enough for the pages as they usually are; the longer ones scroll.
+            window.contentMinSize = NSSize(width: 540, height: 480)
             window.center()
             window.contentView = NSHostingView(rootView: SettingsView(viewModel: settingsViewModel, initialPage: page))
             settingsWindowController = NSWindowController(window: window)

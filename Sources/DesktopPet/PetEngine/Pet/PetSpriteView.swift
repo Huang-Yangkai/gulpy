@@ -19,6 +19,14 @@ public final class PetSpriteView: SKView {
     /// Reports that the pointer went down on the pet or came up again.
     public var onPointerDownChanged: ((Bool) -> Void)?
 
+    // Files dragged over the pet: whether it would take them; they left again; they were let go, at a
+    // point in window coordinates.
+    public var onFilesOver: (([URL]) -> Bool)?
+    public var onFilesLeft: (() -> Void)?
+    public var onFilesDropped: (([URL], CGPoint) -> Bool)?
+    /// Whether files it would take are being held over it.
+    public private(set) var hasFilesOver = false
+
     private var downPoint: NSPoint?
     /// Where the pointer went down, in the window's coordinates.
     private var downLocation: CGPoint?
@@ -109,6 +117,48 @@ public final class PetSpriteView: SKView {
         protectPointerEventsForDoubleClick()
         guard let menu = menuProvider?() else { return }
         menu.popUp(positioning: nil, at: convert(event.locationInWindow, from: nil), in: self)
+    }
+
+    // MARK: - Files
+
+    /// The files in a drag. Only real files: not links to web pages, nor promises of files to come.
+    private static func files(in drag: NSDraggingInfo) -> [URL] {
+        drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    /// What to answer the drag with. The files are never copied or moved by the drag itself; `generic`
+    /// says just that, and the others are for sources that do not know it.
+    private static func operation(for drag: NSDraggingInfo) -> NSDragOperation {
+        for operation in [NSDragOperation.generic, .move, .copy, .link] where drag.draggingSourceOperationMask.contains(operation) {
+            return operation
+        }
+        return []
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let files = Self.files(in: sender)
+        guard !files.isEmpty, onFilesOver?(files) == true else { return [] }
+        hasFilesOver = true
+        return Self.operation(for: sender)
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        hasFilesOver ? Self.operation(for: sender) : []
+    }
+
+    public override func draggingExited(_ sender: NSDraggingInfo?) { filesLeft() }
+    public override func draggingEnded(_ sender: NSDraggingInfo) { filesLeft() }
+
+    private func filesLeft() {
+        guard hasFilesOver else { return }
+        hasFilesOver = false
+        onFilesLeft?()
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard hasFilesOver else { return false }
+        hasFilesOver = false
+        return onFilesDropped?(Self.files(in: sender), sender.draggingLocation) ?? false
     }
 
     private func protectPointerEventsForDoubleClick() {

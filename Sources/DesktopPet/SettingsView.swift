@@ -3,6 +3,9 @@ import AppKit
 
 /// The settings window: one page per topic.
 struct SettingsView: View {
+    /// The pages, in order. `--settings 2` opens the one with that number.
+    enum Page: Int { case looks, behaviour, files, care, generator, general }
+
     /// Owned by `AppDelegate`, which also forwards the habit engine's state into it.
     @Bindable var viewModel: SettingsViewModel
     @State private var page: Int
@@ -14,23 +17,71 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $page) {
-            AppearanceTab(viewModel: viewModel)
-                .tabItem { Label("外观", systemImage: "paintpalette") }
-                .tag(0)
-            BehaviourTab(viewModel: viewModel)
-                .tabItem { Label("行为", systemImage: "figure.walk") }
-                .tag(1)
-            CareTab(viewModel: viewModel)
-                .tabItem { Label("养成", systemImage: "heart") }
-                .tag(2)
-            GeneratorTab(viewModel: viewModel)
-                .tabItem { Label("形象生成", systemImage: "wand.and.stars") }
-                .tag(3)
-            GeneralTab(viewModel: viewModel)
-                .tabItem { Label("通用", systemImage: "gearshape") }
-                .tag(4)
+            tab(AppearanceTab(viewModel: viewModel), "外观", "paintpalette", .looks)
+            tab(BehaviourTab(viewModel: viewModel), "行为", "figure.walk", .behaviour)
+            tab(FilesTab(viewModel: viewModel), "吃文件", "doc", .files)
+            tab(CareTab(viewModel: viewModel), "养成", "heart", .care)
+            tab(GeneratorTab(viewModel: viewModel), "形象生成", "wand.and.stars", .generator)
+            tab(GeneralTab(viewModel: viewModel), "通用", "gearshape", .general)
         }
-        .frame(minWidth: 520, minHeight: 640)
+        .frame(minWidth: 540, minHeight: 480)
+    }
+
+    private func tab(_ content: some View, _ title: String, _ symbol: String, _ page: Page) -> some View {
+        content
+            .formStyle(.grouped)
+            .tabItem { Label(title, systemImage: symbol) }
+            .tag(page.rawValue)
+    }
+}
+
+// MARK: - Rows used on several pages
+
+/// A few words on the setting above it.
+private struct Hint: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+/// A slider with what it is set to beside it.
+private struct SliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let shown: String
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: $value, in: range)
+                Text(shown).monospacedDigit().frame(width: 60, alignment: .trailing)
+            }
+        }
+    }
+
+    static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded())) %" }
+}
+
+/// A slider between two words, for what has no number worth showing.
+private struct ScaleRow: View {
+    let title: String
+    let low: String
+    let high: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Text(low).foregroundStyle(.secondary)
+                Slider(value: $value, in: range)
+                Text(high).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -60,80 +111,46 @@ private struct AppearanceTab: View {
                     }
                 }
                 .pickerStyle(.segmented)
-
-                HStack {
-                    Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
-                    Slider(value: $preferences.scale, in: PetPreferences.scaleRange)
-                    Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
-                    Text("\(Int((preferences.scale * 100).rounded())) %")
-                        .monospacedDigit()
-                        .frame(width: 52, alignment: .trailing)
-                }
-                Text("也可以直接在宠物上双指捏合，或按住 ⌥ 滚动滚轮。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if abs(preferences.scale - 1) > 0.001 {
-                    Button("恢复默认大小") { preferences.scale = 1 }
-                }
+                SliderRow(title: "自由调节", value: $preferences.scale, range: PetPreferences.scaleRange,
+                          shown: SliderRow.percent(preferences.scale))
+                Hint("也可以直接在宠物上双指捏合，或按住 ⌥ 滚动滚轮。")
             }
 
-            Section("颜色") {
+            Section("身体") {
                 if viewModel.canRecolorBody {
-                    ColorPicker("身体颜色", selection: $viewModel.bodyColor, supportsOpacity: false)
-                    Text("只改身体，脸、腮红和高光保持原样。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if preferences.bodyColorHex != nil {
-                        Button("恢复默认颜色") { preferences.bodyColorHex = nil }
-                    }
-                } else {
-                    Text("这个形象的身体颜色还不能单独改。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("透明") {
-                LabeledContent("不透明度") {
-                    HStack {
-                        Slider(value: $preferences.opacity, in: PetPreferences.opacityRange)
-                        Text("\(Int((preferences.opacity * 100).rounded())) %")
-                            .monospacedDigit()
-                            .frame(width: 52, alignment: .trailing)
-                    }
-                }
-            }
-
-            if viewModel.canRefract {
-                Section("玻璃") {
-                    Toggle("折射身后的画面", isOn: $viewModel.refraction)
-                    Text("像真玻璃一样，把身后的画面放大、折射。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if viewModel.refraction, WindowServerGlass.isSupported {
-                        Toggle("改用屏幕录制来画", isOn: $preferences.glassUsesScreenCapture)
-                        Text("平时由系统直接折射身后的画面，不需要任何权限。只有玻璃显示不正常时才需要打开这一项。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if viewModel.refraction, viewModel.glassReadsTheScreen, !viewModel.screenCaptureAllowed {
+                    LabeledContent("颜色") {
                         HStack {
-                            Text("需要“屏幕录制”权限。画面只用来画宠物本身，不会保存或上传。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Button("打开系统设置") { ScreenCaptureAccess.openSystemSettings() }
-                                .controlSize(.small)
+                            if preferences.bodyColorHex != nil {
+                                Button("恢复默认") { preferences.bodyColorHex = nil }.controlSize(.small)
+                            }
+                            ColorPicker("颜色", selection: $viewModel.bodyColor, supportsOpacity: false).labelsHidden()
                         }
                     }
+                } else {
+                    Hint("这个形象的身体颜色还不能单独改。")
                 }
-            }
-
-            Section("窗口") {
-                Toggle("始终置顶", isOn: $preferences.alwaysOnTop)
+                SliderRow(title: "不透明度", value: $preferences.opacity, range: PetPreferences.opacityRange,
+                          shown: SliderRow.percent(preferences.opacity))
+                if viewModel.canRefract { glass }
             }
         }
-        .formStyle(.grouped)
         .onAppear { viewModel.reloadCharacters() }
+    }
+
+    @ViewBuilder private var glass: some View {
+        @Bindable var preferences = viewModel.preferences
+        Toggle("像玻璃一样折射身后的画面", isOn: $viewModel.refraction)
+        if viewModel.refraction, WindowServerGlass.isSupported {
+            Toggle("改用屏幕录制来画玻璃", isOn: $preferences.glassUsesScreenCapture)
+            Hint("平时不需要任何权限。只有玻璃显示不正常时才需要打开这一项。")
+        }
+        if viewModel.refraction, viewModel.glassReadsTheScreen, !viewModel.screenCaptureAllowed {
+            HStack {
+                Hint("需要“屏幕录制”权限。画面只用来画宠物本身，不会保存或上传。")
+                Button("打开系统设置") { ScreenCaptureAccess.openSystemSettings() }
+                    .controlSize(.small)
+            }
+        }
     }
 
     private static func name(for scale: CGFloat) -> String {
@@ -157,50 +174,90 @@ private struct BehaviourTab: View {
         Form {
             Section("走动") {
                 Toggle("在附近走动", isOn: $preferences.roamingEnabled)
+                Group {
+                    ScaleRow(title: "活跃程度", low: "安静", high: "爱动", value: $preferences.activity, range: PetPreferences.activityRange)
+                    SliderRow(title: "活动范围", value: $preferences.roamRadius, range: PetPreferences.roamRadiusRange,
+                              shown: "\(Int(preferences.roamRadius)) 点")
+                }
+                .disabled(!preferences.roamingEnabled)
+            }
+
+            Section("作息") {
                 Toggle("跟着作息", isOn: $preferences.keepsHours)
-                Text("傍晚会打哈欠、少走动；深夜十分钟没人理它就会打盹，碰它一下就醒。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                LabeledContent("活跃程度") {
-                    HStack {
-                        Text("安静").foregroundStyle(.secondary)
-                        Slider(value: $preferences.activity, in: PetPreferences.activityRange)
-                        Text("爱动").foregroundStyle(.secondary)
-                    }
-                }
-
-                LabeledContent("活动范围") {
-                    HStack {
-                        Slider(value: $preferences.roamRadius, in: PetPreferences.roamRadiusRange)
-                        Text("\(Int(preferences.roamRadius)) 点")
-                            .monospacedDigit()
-                            .frame(width: 64, alignment: .trailing)
-                    }
-                }
-            }
-
-            Section("说话") {
-                Toggle("用气泡说话", isOn: $preferences.showMessages)
-                Text("饿了、困了、该喂食的时候，它会在头顶上说话。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("声音") {
-                Toggle("音效", isOn: $preferences.soundEnabled)
-                LabeledContent("音量") {
-                    HStack {
-                        Slider(value: $preferences.soundVolume, in: 0...1)
-                        Text("\(Int((preferences.soundVolume * 100).rounded())) %")
-                            .monospacedDigit()
-                            .frame(width: 52, alignment: .trailing)
-                    }
-                }
-                .disabled(!preferences.soundEnabled)
+                Hint("傍晚会打哈欠、少走动；深夜十分钟没人理它就会打盹，碰它一下就醒。")
             }
         }
-        .formStyle(.grouped)
+    }
+}
+
+// MARK: - 吃文件
+
+private struct FilesTab: View {
+    @Bindable var viewModel: SettingsViewModel
+
+    var body: some View {
+        @Bindable var preferences = viewModel.preferences
+        Form {
+            Section("消化完以后") {
+                Picker("文件去哪里", selection: $viewModel.digestedToFolder) {
+                    Text("废纸篓").tag(false)
+                    Text("指定文件夹").tag(true)
+                }
+                .pickerStyle(.segmented)
+                if viewModel.digestedToFolder {
+                    LabeledContent("送到") {
+                        HStack {
+                            if let folder = viewModel.digestedFolder {
+                                Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path)).resizable().frame(width: 18, height: 18)
+                                Text(FileManager.default.displayName(atPath: folder.path)).lineLimit(1).truncationMode(.middle).help(folder.path)
+                            } else {
+                                Label("文件夹找不到了", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            }
+                            Button("更改…") { viewModel.chooseFolder() }.controlSize(.small)
+                        }
+                    }
+                    Hint("文件会被移过去。那里有同名文件时自动加编号，不会覆盖。")
+                }
+            }
+
+            Section("消化速度") {
+                Picker("一个文件要", selection: $preferences.digestionTime) {
+                    ForEach(PetPreferences.digestionTimes, id: \.self) { Text(Self.name(for: $0)).tag($0) }
+                }
+                Hint("只影响之后吃的文件。")
+            }
+
+            Section("肚子里") {
+                if viewModel.meals.isEmpty {
+                    Hint("空空的。把文件拖到宠物身上喂它，一次最多装 \(Stomach.capacity) 个。")
+                } else {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        VStack(spacing: 10) {
+                            ForEach(viewModel.meals) { meal in row(meal, at: context.date) }
+                        }
+                    }
+                    Hint("文件由宠物保管，“吐出来”会放回原处，关掉应用也不会丢。外接磁盘上的文件例外：消化完才会离开原处。")
+                }
+            }
+        }
+    }
+
+    private func row(_ meal: Stomach.Meal, at now: Date) -> some View {
+        HStack {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: meal.current.path)).resizable().frame(width: 22, height: 22)
+            Text(meal.name).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            ProgressView(value: 1 - meal.remaining(at: now) / max(meal.duration, 1)).frame(width: 110)
+            Button("吐出来") { viewModel.onSpitOut?(meal.id) }.controlSize(.small)
+        }
+    }
+
+    private static func name(for seconds: Double) -> String {
+        switch seconds {
+        case ..<60: return "\(Int(seconds)) 秒"
+        case ..<3600: return "\(Int(seconds / 60)) 分钟"
+        default: return "\(Int(seconds / 3600)) 小时"
+        }
     }
 }
 
@@ -212,37 +269,12 @@ private struct CareTab: View {
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
-            Section("性格") {
-                Picker("性格", selection: $viewModel.personality) {
-                    ForEach(Personality.allCases) { personality in
-                        Text(personality.displayName).tag(personality)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Text(viewModel.personality.summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("需求") {
-                LabeledContent("变化速度") {
-                    HStack {
-                        Text("慢").foregroundStyle(.secondary)
-                        Slider(value: $preferences.needsRate, in: PetPreferences.needsRateRange)
-                        Text("快").foregroundStyle(.secondary)
-                    }
-                }
-            }
-
             Section("现在的状态") {
+                LabeledContent("情绪") { Text(viewModel.needs.mood.displayName) }
                 NeedRow(title: "饱腹", value: 1 - viewModel.needs.hunger)
                 NeedRow(title: "精力", value: viewModel.needs.energy)
                 NeedRow(title: "心情", value: viewModel.needs.happiness)
                 NeedRow(title: "健康", value: viewModel.needs.health)
-                LabeledContent("情绪") {
-                    Text(viewModel.needs.mood.displayName)
-                }
-
                 HStack {
                     ForEach(CareAction.allCases) { action in
                         Button { viewModel.care(action) } label: {
@@ -252,8 +284,18 @@ private struct CareTab: View {
                     }
                 }
             }
+
+            Section("性格") {
+                Picker("性格", selection: $viewModel.personality) {
+                    ForEach(Personality.allCases) { personality in
+                        Text(personality.displayName).tag(personality)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Hint(viewModel.personality.summary)
+                ScaleRow(title: "饿和困来得", low: "慢", high: "快", value: $preferences.needsRate, range: PetPreferences.needsRateRange)
+            }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -332,7 +374,6 @@ private struct GeneratorTab: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .disabled(viewModel.isProcessing)
     }
 }
@@ -345,10 +386,22 @@ private struct GeneralTab: View {
     var body: some View {
         @Bindable var preferences = viewModel.preferences
         Form {
-            Section("启动") {
+            Section("应用") {
                 Toggle("登录 Mac 时自动启动", isOn: $preferences.launchAtLogin)
+                Toggle("始终显示在最前面", isOn: $preferences.alwaysOnTop)
+            }
+
+            Section("说话") {
+                Toggle("用气泡说话", isOn: $preferences.showMessages)
+                Hint("饿了、困了、吃了东西的时候，它会在头顶上说话。")
+            }
+
+            Section("声音") {
+                Toggle("音效", isOn: $preferences.soundEnabled)
+                SliderRow(title: "音量", value: $preferences.soundVolume, range: 0...1,
+                          shown: SliderRow.percent(preferences.soundVolume))
+                    .disabled(!preferences.soundEnabled)
             }
         }
-        .formStyle(.grouped)
     }
 }

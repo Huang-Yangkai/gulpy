@@ -64,6 +64,13 @@
     ],
     "yawning": [
       16
+    ],
+    "eating": [
+      17
+    ],
+    "chewing": [
+      14,
+      1
     ]
   },
   "blinkFrame": 1,
