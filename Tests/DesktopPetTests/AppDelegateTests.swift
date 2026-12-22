@@ -6,7 +6,7 @@ final class AppDelegateTests: XCTestCase {
     @MainActor
     private func makeDelegate() throws -> AppDelegate {
         // The panel's view model with a store of its own, so that nothing of the user's is touched.
-        AppDelegate(settingsViewModel: SettingsViewModel())
+        AppDelegate(settingsViewModel: SettingsViewModel(), keepsakes: Keepsakes())
     }
 
     @MainActor
@@ -49,7 +49,7 @@ final class AppDelegateTests: XCTestCase {
         let preferences = PetPreferences(defaults: defaults)
         preferences.careEnabled = false
         let delegate = AppDelegate(settingsViewModel: SettingsViewModel(),
-                                   roster: SlimeRoster(preferences: preferences, defaults: defaults, stomachs: nil))
+                                   roster: SlimeRoster(preferences: preferences, defaults: defaults, stomachs: nil), keepsakes: Keepsakes())
         let menu = NSMenu()
         delegate.populate(menu)
         XCTAssertEqual(menu.items.map(\.title), ["设置…", "", "隐藏", "退出"])

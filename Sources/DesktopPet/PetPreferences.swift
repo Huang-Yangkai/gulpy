@@ -36,12 +36,12 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, digestedToFolder, digestedFolderPath, digestionTime, name, careEnabled
+             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp
 
         /// Whether each slime has its own.
         var isOwn: Bool {
             switch self {
-            case .name, .scale, .bodyColorHex, .opacity, .digestedToFolder, .digestedFolderPath, .digestionTime: return true
+            case .name, .scale, .bodyColorHex, .opacity, .job, .digestedFolderPath, .digestionTime: return true
             default: return false
             }
         }
@@ -131,12 +131,17 @@ public final class PetPreferences {
         didSet { if keepsHours != oldValue { changed(.keepsHours) } }
     }
 
-    // Eating files (see `Stomach`).
-    /// Whether files are sent to the folder below, at once, rather than digested and put in the Trash.
-    public var digestedToFolder: Bool {
-        didSet { if digestedToFolder != oldValue { changed(.digestedToFolder) } }
+    /// Whether it dresses up on holidays (see `Holiday`).
+    public var dressesUp: Bool {
+        didSet { if dressesUp != oldValue { changed(.dressesUp) } }
     }
-    /// The folder chosen for them. Kept while the Trash is in use, so that it need not be chosen again.
+
+    // Eating files (see `Stomach`).
+    /// What it does with the files it is fed.
+    var job: Job {
+        didSet { if job != oldValue { changed(.job) } }
+    }
+    /// The folder files are sent to. Kept while it does something else, so that it need not be chosen again.
     public var digestedFolderPath: String? {
         didSet { if digestedFolderPath != oldValue { changed(.digestedFolderPath) } }
     }
@@ -192,7 +197,10 @@ public final class PetPreferences {
         glassUsesScreenCapture = flag(.glassUsesScreenCapture) ?? false
         showMessages = flag(.showMessages) ?? true
         keepsHours = flag(.keepsHours) ?? true
-        digestedToFolder = flag(.digestedToFolder) ?? false
+        dressesUp = flag(.dressesUp) ?? true
+        // There used to be only two things to do with them, and a switch between the two.
+        let sends = defaults.object(forKey: slime.map { "desktoppet.slime.\($0).digestedToFolder" } ?? "desktoppet.pref.digestedToFolder") as? Bool
+        job = (defaults.object(forKey: defaultsKey(.job)) as? String).flatMap(Job.init(rawValue:)) ?? (sends == true ? .folder : .trash)
         digestedFolderPath = defaults.object(forKey: defaultsKey(.digestedFolderPath)) as? String
         digestionTime = number(.digestionTime).flatMap { Self.digestionTimes.contains($0) ? $0 : nil } ?? 600
         name = defaults.object(forKey: defaultsKey(.name)) as? String
@@ -218,7 +226,8 @@ public final class PetPreferences {
         case .glassUsesScreenCapture: glassUsesScreenCapture = other.glassUsesScreenCapture
         case .showMessages: showMessages = other.showMessages
         case .keepsHours: keepsHours = other.keepsHours
-        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .digestedToFolder, .digestedFolderPath, .digestionTime: break
+        case .dressesUp: dressesUp = other.dressesUp
+        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .job, .digestedFolderPath, .digestionTime: break
         }
     }
 
@@ -316,7 +325,8 @@ public final class PetPreferences {
         case .glassUsesScreenCapture: defaults.set(glassUsesScreenCapture, forKey: name)
         case .showMessages: defaults.set(showMessages, forKey: name)
         case .keepsHours: defaults.set(keepsHours, forKey: name)
-        case .digestedToFolder: defaults.set(digestedToFolder, forKey: name)
+        case .job: defaults.set(job.rawValue, forKey: name)
+        case .dressesUp: defaults.set(dressesUp, forKey: name)
         case .digestedFolderPath:
             if let digestedFolderPath { defaults.set(digestedFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .digestionTime: defaults.set(digestionTime, forKey: name)

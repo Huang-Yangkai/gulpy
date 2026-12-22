@@ -75,6 +75,7 @@ final class PetSpeech {
         case .missing: return "咦，我找不到这个文件。"
         case .locked: return "这个锁得太紧，咬不动……"
         case .noFolder: return "要送去的文件夹找不到了，去设置里重新选一个吧。"
+        case .noPicture: return "我只会认图片里的字～"
         case .alreadyThere: return "这个已经在要送去的地方啦～"
         }
     }
@@ -88,6 +89,24 @@ final class PetSpeech {
         guard files.count == 1 else { return "嗖！\(files.count) 个都送到「\(place)」啦～" }
         return "嗖！「\(Self.short(files[0].lastPathComponent))」送到「\(place)」啦～"
     }
+
+    /// What it was given takes a while.
+    func stillAtIt() -> String { "等我一下，还在弄～" }
+
+    /// The writing in a picture has been read out.
+    func read(_ text: String) -> String {
+        text.isEmpty ? "看来看去，没找到字……" : "认出 \(text.filter { !$0.isWhitespace }.count) 个字，已经帮你复制好啦～"
+    }
+
+    func packed(_ archive: URL?) -> String {
+        archive.map { "呸！打包成「\(Self.short($0.lastPathComponent))」，放在原来的地方啦～" } ?? "打包不了……原来的文件都没动"
+    }
+
+    func unpacked(_ worked: Bool) -> String { worked ? "拆开啦，就放在旁边～" : "这个拆不开……" }
+
+    func remembered(isLink: Bool) -> String { isLink ? "链接记住啦，右键找我要～" : "记住啦，右键找我要～" }
+    func copiedAgain() -> String { "给你，已经复制好啦～" }
+    func tooLong() -> String { "太长啦，我记不住……" }
 
     func digested(_ outcome: Stomach.Outcome) -> String {
         let name = Self.short(outcome.meal.name)

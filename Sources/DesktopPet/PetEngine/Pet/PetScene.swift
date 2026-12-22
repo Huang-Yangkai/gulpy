@@ -427,7 +427,7 @@ public final class PetScene: SKScene {
             // On the drawing itself even for the slime: too slight to bend the body visibly, and
             // the body can come to rest (and stop being worked out) while it breathes.
             sprite.run(.repeatForever(.sequence([inhale, exhale])), withKey: "breathing")
-        case .walkLeft, .walkRight where usesSlime:
+        case .walkLeft where usesSlime, .walkRight where usesSlime:
             // It gets about by hopping (`hop(by:)`): the body does the moving itself.
             break
         case .happy where usesSlime:
@@ -853,7 +853,9 @@ public final class PetScene: SKScene {
         let head = CGPoint(x: (bodyRect.x + bodyRect.width / 2 - anchor.x) * width,
                             y: (bodyRect.y + bodyRect.height - anchor.y) * height)
         let top = sprite.convert(head, to: self)
-        return CGRect(x: top.x - 15, y: top.y, width: 30, height: 6)
+        // Over the hat too, if it wears one.
+        let hatHeight = hat == nil ? 0 : bodyHeight * SantaHat.height
+        return CGRect(x: top.x - 15, y: top.y + hatHeight, width: 30, height: 6)
     }
 
     // MARK: - Glass
@@ -972,18 +974,53 @@ public final class PetScene: SKScene {
         belly.hold(id: id, picture: picture, eatenAt: eatenAt, duration: duration)
     }
 
-    private func updateBelly(_ currentTime: TimeInterval) {
-        guard !belly.isQuiet, sprite.size.width > 0, sprite.size.height > 0 else { return }
+    // MARK: - Hat
+
+    private var hat: SKSpriteNode?
+
+    /// Puts a Santa hat on it, or takes it off.
+    func setWearsHat(_ wears: Bool) {
+        guard wears != (hat != nil) else { return }
+        hat?.removeFromParent()
+        hat = nil
+        guard wears else { return }
+        let node = SKSpriteNode(texture: SantaHat.texture)
+        node.anchorPoint = SantaHat.anchor
+        // Over the face, under the hearts that rise.
+        node.zPosition = 2
+        addChild(node)
+        hat = node
+    }
+
+    /// Keeps it on the head, however the body bends.
+    private func updateHat() {
+        guard let hat, sprite.size.width > 0, sprite.size.height > 0 else { return }
+        let point = bodyPoints(), top = point(CGPoint(x: 0.10, y: 0.955)), below = point(CGPoint(x: 0.08, y: 0.70))
+        hat.position = top
+        hat.zRotation = atan2(top.y - below.y, top.x - below.x) - .pi / 2 - 0.10
+        let side = SantaHat.width * bodyHeight
+        hat.size = CGSize(width: side, height: side)
+        hat.alpha = 0.45 + 0.55 * shadowOpacity
+    }
+
+    /// Scene coordinates of points of the body as it is bent this frame: x from its middle and y from
+    /// its base, both in body heights.
+    private func bodyPoints() -> (CGPoint) -> CGPoint {
         let grid = drawnGrid(), anchor = sprite.anchorPoint, frame = sprite.size
         let middle = CGFloat(bodyRect.x + bodyRect.width / 2), base = CGFloat(bodyRect.y)
+        return { [self] point in
+            let unit = CGPoint(x: middle + point.x * bodyHeight / frame.width, y: base + point.y * bodyHeight / frame.height)
+            let drawn = BodyOutlines.moved(unit, through: grid, columns: jelly.columns, rows: jelly.rows)
+            return sprite.convert(CGPoint(x: (drawn.x - anchor.x) * frame.width, y: (drawn.y - anchor.y) * frame.height), to: self)
+        }
+    }
+
+    private func updateBelly(_ currentTime: TimeInterval) {
+        guard !belly.isQuiet, sprite.size.width > 0, sprite.size.height > 0 else { return }
         // Solid enough to be made out even in a pet that is nearly clear.
         belly.root.alpha = 0.45 + 0.55 * shadowOpacity
         belly.update(currentTime, place: Belly.Place(
-            point: { [self] point in
-                let unit = CGPoint(x: middle + point.x * bodyHeight / frame.width, y: base + point.y * bodyHeight / frame.height)
-                let drawn = BodyOutlines.moved(unit, through: grid, columns: jelly.columns, rows: jelly.rows)
-                return sprite.convert(CGPoint(x: (drawn.x - anchor.x) * frame.width, y: (drawn.y - anchor.y) * frame.height), to: self)
-            },
+            point: bodyPoints(),
             bodyHeight: bodyHeight,
             angle: sprite.zRotation,
             windowOrigin: view?.window?.frame.origin ?? .zero,
@@ -1185,6 +1222,7 @@ public final class PetScene: SKScene {
         updateJelly(currentTime: currentTime)
         look(currentTime: currentTime, cursor: NSEvent.mouseLocation)
         updateBelly(currentTime)
+        updateHat()
         onFrame?()
         guard eyeVisibleStates.contains(visualState.rawValue),
               eyeTrackingConfig != nil,

@@ -292,22 +292,22 @@ final class StomachTests: XCTestCase {
     func testTheFolderIsAskedForOnceAndTheSettingsPersist() throws {
         let defaults = MemoryDefaults()
         let model = SettingsViewModel(preferences: PetPreferences(defaults: defaults))
-        XCTAssertFalse(model.digestedToFolder, "the Trash until told otherwise")
+        XCTAssertEqual(model.job, .trash, "the Trash until told otherwise")
         XCTAssertEqual(model.preferences.digestionTime, 600)
         var answer: URL?, asked = 0
         model.askForFolder = { _ in asked += 1; return answer }
-        model.digestedToFolder = true
-        XCTAssertFalse(model.digestedToFolder, "none was chosen")
+        model.job = .folder
+        XCTAssertEqual(model.job, .trash, "none was chosen")
         answer = folder
-        model.digestedToFolder = true
-        XCTAssertTrue(model.digestedToFolder)
+        model.job = .folder
+        XCTAssertEqual(model.job, .folder)
         XCTAssertEqual(model.digestedFolder?.path, folder.path)
-        model.digestedToFolder = false
-        model.digestedToFolder = true
+        model.job = .trash
+        model.job = .folder
         XCTAssertEqual(asked, 2, "remembered meanwhile")
         model.preferences.digestionTime = 60
         let reloaded = PetPreferences(defaults: defaults)
-        XCTAssertTrue(reloaded.digestedToFolder)
+        XCTAssertEqual(reloaded.job, .folder)
         XCTAssertEqual(reloaded.digestedFolderPath, folder.path)
         XCTAssertEqual(reloaded.digestionTime, 60)
     }
@@ -320,6 +320,7 @@ final class StomachTests: XCTestCase {
         var count = 5, files = true
         watcher.changeCount = { count }
         watcher.holdsFiles = { files }
+        watcher.holdsScraps = { false }
         XCTAssertFalse(watcher.isDragging(buttonDown: false, ownPress: false, at: 0))
         XCTAssertFalse(watcher.isDragging(buttonDown: true, ownPress: false, at: 1), "only a press, whatever an old drag left there")
         count = 6
@@ -501,7 +502,7 @@ private final class Noted: @unchecked Sendable {
 }
 
 /// A drag carrying the given things, let go at (40, 50).
-private final class FakeDrag: NSObject, NSDraggingInfo {
+final class FakeDrag: NSObject, NSDraggingInfo {
     let draggingPasteboard = NSPasteboard(name: .init("StomachTests-\(UUID().uuidString)"))
     init(_ things: [NSPasteboardWriting]) {
         super.init()

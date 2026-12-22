@@ -404,6 +404,10 @@ private struct BehaviourPage: View {
             Section("作息") {
                 Toggle(isOn: $preferences.keepsHours) { Named("跟着作息", "傍晚打哈欠、少走动；深夜没人理就打盹，碰一下就醒") }
             }
+
+            Section("打扮") {
+                Toggle(isOn: $preferences.dressesUp) { Named("过节打扮", "圣诞节前后会戴上小红帽") }
+            }
         }
     }
 }
@@ -417,32 +421,53 @@ private struct FilesPage: View {
         @Bindable var preferences = viewModel.preferences
         Form {
             // Files that are sent on do not stay; there may be some left from before.
-            if !viewModel.digestedToFolder || !viewModel.meals.isEmpty { belly }
+            if viewModel.job == .trash || !viewModel.meals.isEmpty { belly }
 
             Section {
-                Picker("喂它的文件", selection: $viewModel.digestedToFolder) {
-                    Text("删除").tag(false)
-                    Text("送到文件夹").tag(true)
+                Picker("喂它的文件", selection: $viewModel.job) {
+                    Text("删除").tag(Job.trash)
+                    Text("送到文件夹").tag(Job.folder)
+                    Text("认字").tag(Job.read)
+                    Text("打包").tag(Job.pack)
                 }
                 .pickerStyle(.segmented)
-                if viewModel.digestedToFolder {
-                    folder
-                } else {
+                switch viewModel.job {
+                case .folder: folder
+                case .trash:
                     Picker(selection: $preferences.digestionTime) {
                         ForEach(PetPreferences.digestionTimes, id: \.self) { Text(Self.name(for: $0)).tag($0) }
                     } label: {
                         Named("消化一个要多久", "消化完进废纸篓。只影响之后吃的文件")
                     }
+                case .read, .pack: EmptyView()
                 }
             } header: {
                 Text("吃下去之后")
             } footer: {
-                Text(viewModel.digestedToFolder
-                    ? "把文件拖到它嘴边，马上就送到，一次多少个都行。"
-                    : "没消化完的文件由宠物保管，吐出来会放回原处，关掉应用也不会丢。外接磁盘上的文件例外，消化完才会离开原处。")
+                Text(Self.note(on: viewModel.job))
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            if let keepsakes = viewModel.keepsakes {
+                Section("文字和链接") {
+                    LabeledContent {
+                        Button("全部忘掉") { keepsakes.forgetAll() }.disabled(keepsakes.items.isEmpty)
+                    } label: {
+                        Named(keepsakes.items.isEmpty ? "还没记住什么" : "记着 \(keepsakes.items.count) 条",
+                              "把选中的文字或链接拖给任何一只，之后右键它就能再复制。最多 \(Keepsakes.limit) 条，只存在这台 Mac 上")
+                    }
+                }
+            }
+        }
+    }
+
+    private static func note(on job: Job) -> String {
+        switch job {
+        case .trash: return "没消化完的文件由宠物保管，吐出来会放回原处，关掉应用也不会丢。外接磁盘上的文件例外，消化完才会离开原处。"
+        case .folder: return "把文件拖到它嘴边，马上就送到，一次多少个都行。"
+        case .read: return "喂它截图或照片，它会认出里面的字并帮你复制好。图片不动，也不会上传。"
+        case .pack: return "喂它文件，它会在旁边放一个压缩包；喂它压缩包，就帮你解开。原来的文件不动。"
         }
     }
 

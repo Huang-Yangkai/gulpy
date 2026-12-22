@@ -25,6 +25,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     /// Whether it has room for another file at all, before it is known what the file is.
     public var hasRoomForFiles: (() -> Bool)?
+    /// The same for text, links and pictures that are no files.
+    var onScrapOffered: ((PetSpriteView.Scrap) -> Bool)?
+    var onScrapFed: ((PetSpriteView.Scrap, CGPoint) -> Bool)?
 
     /// The sizes offered in the menu, as multiples of the normal size.
     public static let scales: [CGFloat] = [0.75, 1, 1.25, 1.5]
@@ -164,7 +167,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             self?.setScale((self?.scale ?? 1) * factor)
         }
         spriteView.onPointerDownChanged = { [weak self] _ in self?.updateFrameRate() }
-        spriteView.registerForDraggedTypes([.fileURL])
+        spriteView.registerForDraggedTypes([.fileURL] + PetSpriteView.scrapTypes)
         spriteView.onFilesOver = { [weak self] files in
             guard let self, !self.isHidden, self.onFilesOffered?(files) == true else {
                 self?.turnDownFood()
@@ -172,6 +175,19 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             }
             self.openMouth()
             return true
+        }
+        spriteView.onScrapOver = { [weak self] scrap in
+            guard let self, !self.isHidden, self.onScrapOffered?(scrap) == true else {
+                self?.turnDownFood()
+                return false
+            }
+            self.openMouth()
+            return true
+        }
+        spriteView.onScrapDropped = { [weak self] scrap, point in
+            if self?.onScrapFed?(scrap, point) == true { return true }
+            self?.shutMouth()
+            return false
         }
         spriteView.onFilesLeft = { [weak self] in
             // Still close by, it goes on hoping (`updateFood`).
@@ -194,7 +210,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
         preferencesToken = self.preferences.observe { [weak self] key in self?.preferenceChanged(key) }
         let clockTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.applyRestingState() }
+            Task { @MainActor in
+                self?.applyRestingState()
+                self?.dressUp()
+            }
         }
         RunLoop.main.add(clockTimer, forMode: .common)
         self.clockTimer = clockTimer
@@ -203,7 +222,12 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         // The colour has to be applied explicitly: loading a pack always starts from the artwork itself.
         scene.setBodyColor(self.preferences.bodyColor)
         scene.setOpacity(self.preferences.opacity)
+        dressUp()
         updateRefraction()
+    }
+
+    private func dressUp() {
+        scene.setWearsHat(preferences.dressesUp && Holiday.isChristmas(clock()))
     }
 
     public func show() {
@@ -758,7 +782,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     /// Watches a file being dragged about: from afar the pet stops and follows it with its eyes,
     /// and when it comes near, it opens its mouth.
-    func updateFood(at time: TimeInterval, pointer: CGPoint, dragging: Bool) {
+    func updateFood(at time: TimeInterval, pointer: CGPoint, dragging: Bool, takingRoom: Bool = true) {
         if !dragging {
             foodTurnedDown = false
             guard food != .none else { return }
@@ -769,7 +793,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             return
         }
         foodLostAt = nil
-        guard !foodTurnedDown, !isHidden, !scene.isCarried, !spriteView.isPointerDown, hasRoomForFiles?() ?? false else {
+        guard !foodTurnedDown, !isHidden, !scene.isCarried, !spriteView.isPointerDown, !takingRoom || hasRoomForFiles?() ?? false else {
             if food != .none { loseInterest() }
             return
         }
@@ -1002,7 +1026,9 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
             if !preferences.showMessages { bubble.close() }
         case .keepsHours:
             applyRestingState()
-        case .name, .digestedToFolder, .digestedFolderPath, .digestionTime,
+        case .dressesUp:
+            dressUp()
+        case .name, .job, .digestedFolderPath, .digestionTime,
              .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
@@ -1383,7 +1409,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         if !pointerIsMadeUp {
             let buttonDown = NSEvent.pressedMouseButtons & 1 != 0
             updateFood(at: displayLink.timestamp, pointer: NSEvent.mouseLocation,
-                       dragging: fileDrags.isDragging(buttonDown: buttonDown, ownPress: spriteView.isPointerDown, at: displayLink.timestamp))
+                       dragging: fileDrags.isDragging(buttonDown: buttonDown, ownPress: spriteView.isPointerDown, at: displayLink.timestamp),
+                       takingRoom: fileDrags.hasFiles)
         }
         updateMousePassThrough()
         if !pointerIsMadeUp {

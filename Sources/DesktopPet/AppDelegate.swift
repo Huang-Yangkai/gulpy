@@ -16,16 +16,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     private lazy var settingsViewModel = {
         let model = givenSettingsViewModel ?? SettingsViewModel()
         model.roster = roster
+        model.keepsakes = keepsakes
         return model
     }()
     let roster: SlimeRoster
+    private let keepsakes: Keepsakes
+    /// Puts text on the clipboard. Tests bring their own.
+    var copy: (String) -> Void = { text in
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
     /// The first slime's.
     private var petController: PetWindowController? { roster.first.pet }
     private var settingsWindowController: NSWindowController?
     /// The settings window, while there is one.
     var settingsWindow: NSWindow? { settingsWindowController?.window }
 
-    init(settingsViewModel: SettingsViewModel? = nil, roster: SlimeRoster? = nil) {
+    init(settingsViewModel: SettingsViewModel? = nil, roster: SlimeRoster? = nil, keepsakes: Keepsakes? = nil) {
+        self.keepsakes = keepsakes ?? Keepsakes(file: AppPaths.keepsakes)
         self.roster = roster ?? SlimeRoster(preferences: .shared, defaults: .standard, stomachs: AppPaths.stomach)
         givenSettingsViewModel = settingsViewModel
         super.init()
@@ -63,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         }
 
         resumeDigestion()
+        if roster.slimes.contains(where: { $0.preferences.job == .read }) { TextReader.prepare() }
         startHabitEngine(with: ProfileStore.shared.fetchActive() ?? PetProfile(name: "咪咪"))
         setupStatusItem()
         wireSettings()
@@ -153,6 +162,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
                         guard let pet = self?.petController else { return }
                         step(pet)
                     }
+                }
+            case "note":
+                // It is given a link to remember.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, let pet = self.petController else { return }
+                    _ = self.take(.text("https://example.com", title: "一个链接"), at: CGPoint(x: pet.window.frame.width * 0.62, y: pet.window.frame.height * 0.6), self.roster.first)
                 }
             case "fidget":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.petController?.scene.stretch() }
@@ -323,9 +338,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }
         pet.onFilesOffered = { [weak self, weak slime] files in slime.flatMap { self?.wouldEat(files, $0) } ?? false }
         pet.hasRoomForFiles = { [weak slime] in
-            slime.map { $0.preferences.digestedToFolder || $0.stomach.meals.count < Stomach.capacity } ?? false
+            slime.map { $0.preferences.job != .trash || $0.stomach.meals.count < Stomach.capacity } ?? false
         }
         pet.onFilesDropped = { [weak self, weak slime] files, point in slime.flatMap { self?.eat(files, at: point, $0) } ?? false }
+        pet.onScrapOffered = { [weak self, weak slime] scrap in slime.flatMap { self?.wouldTake(scrap, $0) } ?? false }
+        pet.onScrapFed = { [weak self, weak slime] scrap, point in slime.flatMap { self?.take(scrap, at: point, $0) } ?? false }
         pet.menuProvider = { [weak self, weak slime] in
             let menu = NSMenu(title: "Gulpy")
             self?.populate(menu, for: slime)
@@ -408,15 +425,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     }
 
     private func refusal(for file: URL, _ slime: Slime) -> Stomach.Refusal? {
+        switch slime.preferences.job {
+        case .trash, .folder: break
+        case .read, .pack:
+            // These are only looked at: there is nothing to be afraid of but their not being there.
+            if !FileManager.default.fileExists(atPath: file.path) { return .missing }
+            if slime.preferences.job == .read { return TextReader.isPicture(file) ? nil : .noPicture }
+            return Stomach.isPrecious(file) ? .precious : nil
+        }
         // One left where it is (on another disk) could otherwise be eaten twice.
-        roster.slimes.contains { $0 !== slime && $0.stomach.holds(file) } ? .alreadyEaten : slime.stomach.refusal(for: file)
+        return roster.slimes.contains { $0 !== slime && $0.stomach.holds(file) } ? .alreadyEaten : slime.stomach.refusal(for: file)
     }
 
     /// Eats as many of the files as it will and has room for. Until they are digested it keeps
     /// them (see `Stomach`).
     private func eat(_ files: [URL], at point: CGPoint, _ slime: Slime) -> Bool {
         readStomachSettings(of: slime)
-        if case .folder(let folder) = slime.stomach.destination { return send(files, to: folder, at: point, slime) }
+        switch slime.preferences.job {
+        case .trash: break
+        case .folder:
+            if case .folder(let folder) = slime.stomach.destination { return send(files, to: folder, at: point, slime) }
+        case .read:
+            let pictures = files.filter { refusal(for: $0, slime) == nil }
+            guard !pictures.isEmpty else { return false }
+            work(on: Self.icons(of: pictures), at: point, slime) { [weak self] in
+                let data = await Task.detached { pictures.compactMap { try? Data(contentsOf: $0) } }.value
+                return await self?.readOut(data)
+            }
+            return true
+        case .pack:
+            let wanted = files.filter { refusal(for: $0, slime) == nil }
+            guard !wanted.isEmpty else { return false }
+            work(on: Self.icons(of: wanted), at: point, slime) { [weak self] in
+                if wanted.allSatisfy(Packer.isArchive) {
+                    let worked: Void? = try? await Packer.unpack(wanted)
+                    return self?.speech.unpacked(worked != nil)
+                }
+                return self?.speech.packed(try? await Packer.pack(wanted))
+            }
+            return true
+        }
         var meals: [Stomach.Meal] = [], refusals: [Stomach.Refusal] = []
         for file in files {
             if let refusal = refusal(for: file, slime) {
@@ -444,6 +492,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         slime.refreshMeals()
         watchDigestion()
         return true
+    }
+
+    private static func icons(of files: [URL]) -> [CGImage?] {
+        files.prefix(Stomach.capacity).map { Belly.square(NSWorkspace.shared.icon(forFile: $0.path)) }
+    }
+
+    /// Has the slime do something with what it is fed: it goes down, is worked on meanwhile, and
+    /// comes up again with what the slime has to say about it.
+    private func work(on pictures: [CGImage?], at point: CGPoint, _ slime: Slime, _ job: @escaping @MainActor () async -> String?) {
+        let shown = pictures.map { PetWindowController.Morsel(id: UUID(), picture: $0, eatenAt: Date(), duration: 3600) }
+        slime.pet?.swallow(shown, at: point)
+        habitEngine?.feed()
+        let started = Date()
+        let patience = Task { [weak self] in
+            try await Task.sleep(for: .seconds(5))
+            if let self { slime.pet?.say(self.speech.stillAtIt()) }
+        }
+        Task {
+            let words = await job()
+            patience.cancel()
+            let left = PetWindowController.swallowingTime(shown.count) + 0.3 - Date().timeIntervalSince(started)
+            if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+            for morsel in shown { slime.pet?.spitOut(morsel.id) }
+            if let words { slime.pet?.say(words) }
+        }
+    }
+
+    /// Reads the writing in pictures, and has it ready to be pasted.
+    private func readOut(_ pictures: [Data]) async -> String {
+        let text = await TextReader.read(pictures)
+        if !text.isEmpty {
+            copy(text)
+            keepsakes.add(text)
+        }
+        return speech.read(text)
+    }
+
+    // MARK: - Text, links and pictures
+
+    /// Text and links any of them remembers; a picture only means something to one that reads.
+    private func wouldTake(_ scrap: PetSpriteView.Scrap, _ slime: Slime) -> Bool {
+        switch scrap {
+        case .picture: return slime.preferences.job == .read
+        case .text(let text, _):
+            if text.count > Keepsakes.longest { slime.pet?.say(speech.tooLong()) }
+            return text.count <= Keepsakes.longest && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private func take(_ scrap: PetSpriteView.Scrap, at point: CGPoint, _ slime: Slime) -> Bool {
+        switch scrap {
+        case .picture(let data):
+            work(on: [NSImage(data: data).flatMap { Belly.square($0) }], at: point, slime) { [weak self] in await self?.readOut([data]) }
+        case .text(let text, let title):
+            guard keepsakes.add(text, title: title) else { return false }
+            let id = UUID(), isLink = title != nil || Keepsakes.isLink(text), gulp = PetWindowController.swallowingTime(1)
+            // It melts away as soon as it is down: it is in its head now.
+            slime.pet?.swallow([.init(id: id, picture: Self.note(isLink: isLink), eatenAt: Date().addingTimeInterval(gulp), duration: 0.8)], at: point)
+            DispatchQueue.main.asyncAfter(deadline: .now() + gulp + 0.8) { [weak self, weak slime] in
+                slime?.pet?.scene.belly.finish(id)
+                if let self { slime?.pet?.say(self.speech.remembered(isLink: isLink)) }
+            }
+        }
+        return true
+    }
+
+    /// A slip of paper, for something that has no picture of its own.
+    private static func note(isLink: Bool) -> CGImage? {
+        let image = NSImage(size: NSSize(width: 96, height: 96), flipped: false) { _ in
+            NSColor(hex: "#FFF6D6")!.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 14, y: 8, width: 68, height: 80), xRadius: 10, yRadius: 10).fill()
+            NSColor(hex: isLink ? "#4A9DF0" : "#C9A85A")!.setFill()
+            for (row, width) in [48, 48, 30].enumerated() {
+                NSBezierPath(roundedRect: NSRect(x: 24, y: 64 - row * 18, width: width, height: 7), xRadius: 3.5, yRadius: 3.5).fill()
+            }
+            return true
+        }
+        return Belly.square(image)
+    }
+
+    @objc private func copyKeepsake(_ sender: NSMenuItem) {
+        guard let kept = keepsakes.items.first(where: { $0.id == sender.representedObject as? UUID }) else { return }
+        copy(kept.text)
+        petController?.say(speech.copiedAgain())
+    }
+
+    @objc private func forgetKeepsakes() { keepsakes.forgetAll() }
+
+    /// What it remembers, to be copied again.
+    private func addKeepsakes(to menu: NSMenu) {
+        guard !keepsakes.items.isEmpty else { return }
+        let items = keepsakes.items.prefix(10).map { kept in
+            let words = (kept.title ?? kept.text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let option = item(PetSpeech.short(words, to: 28), action: #selector(copyKeepsake(_:)))
+            option.representedObject = kept.id
+            option.toolTip = String(kept.text.prefix(400))
+            return option
+        }
+        menu.addItem(submenu("复制记着的", items + [.separator(), item("全部忘掉", action: #selector(forgetKeepsakes))]))
+        menu.addItem(.separator())
     }
 
     /// Sends files to the slime's folder. They are on their way at once; that they go through the
@@ -492,7 +640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         let preferences = slime.preferences
         slime.stomach.digestionTime = digestionOverride ?? preferences.digestionTime
         // Without a folder there is still somewhere meant for it: it then refuses, and says why.
-        slime.stomach.destination = preferences.digestedToFolder
+        slime.stomach.destination = preferences.job == .folder
             ? .folder(URL(fileURLWithPath: preferences.digestedFolderPath ?? "/dev/null")) : .trash
     }
 
@@ -653,6 +801,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
     func populate(_ menu: NSMenu, for slime: Slime? = nil) {
         menu.autoenablesItems = false
         addStomach(to: menu, (slime.map { [$0] } ?? roster.slimes).flatMap(\.stomach.meals))
+        addKeepsakes(to: menu)
         let care = submenu("照顾", [
             item("喂食", action: #selector(feedPet)), item("玩耍", action: #selector(playWithPet)),
             item("哄睡", action: #selector(putPetToSleep)), item("护理", action: #selector(groomPet)),

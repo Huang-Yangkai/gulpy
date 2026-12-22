@@ -24,6 +24,11 @@ public final class PetSpriteView: SKView {
     public var onFilesOver: (([URL]) -> Bool)?
     public var onFilesLeft: (() -> Void)?
     public var onFilesDropped: (([URL], CGPoint) -> Bool)?
+    /// The same for what is no file.
+    var onScrapOver: ((Scrap) -> Bool)?
+    var onScrapDropped: ((Scrap, CGPoint) -> Bool)?
+    /// The one held over it now.
+    private var scrap: Scrap?
     /// Whether files it would take are being held over it.
     public private(set) var hasFilesOver = false
 
@@ -126,6 +131,28 @@ public final class PetSpriteView: SKView {
         drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
+    /// Something that is no file: text or a link, to be remembered, or a picture out of another app.
+    enum Scrap: Equatable {
+        case text(String, title: String?)
+        case picture(Data)
+    }
+    static let scrapTypes: [NSPasteboard.PasteboardType] = [.URL, .string, .png, .tiff]
+
+    /// What there is in a drag that is not files: more than one if it can be taken in different ways.
+    private static func scraps(in drag: NSDraggingInfo) -> [Scrap] {
+        let board = drag.draggingPasteboard, types = board.types ?? []
+        // Password managers mark what nobody is to keep.
+        if types.contains(where: { ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"].contains($0.rawValue) }) { return [] }
+        var found: [Scrap] = []
+        if let picture = board.data(forType: .png) ?? board.data(forType: .tiff) { found.append(.picture(picture)) }
+        if let link = NSURL(from: board), !link.isFileURL, let address = link.absoluteString {
+            found.append(.text(address, title: board.string(forType: .init("public.url-name"))))
+        } else if let text = board.string(forType: .string), !text.isEmpty, !types.contains(.fileURL) {
+            found.append(.text(text, title: nil))
+        }
+        return found
+    }
+
     /// What to answer the drag with. The files are never copied or moved by the drag itself; `generic`
     /// says just that, and the others are for sources that do not know it.
     private static func operation(for drag: NSDraggingInfo) -> NSDragOperation {
@@ -137,13 +164,24 @@ public final class PetSpriteView: SKView {
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let files = Self.files(in: sender)
-        guard !files.isEmpty, onFilesOver?(files) == true else { return [] }
+        guard !files.isEmpty else {
+            scrap = Self.scraps(in: sender).first { onScrapOver?($0) == true }
+            hasFilesOver = scrap != nil
+            return scrap == nil ? [] : Self.scrapOperation(for: sender)
+        }
+        scrap = nil
+        guard onFilesOver?(files) == true else { return [] }
         hasFilesOver = true
         return Self.operation(for: sender)
     }
 
+    /// Never a move: that would have the other app delete the text.
+    private static func scrapOperation(for drag: NSDraggingInfo) -> NSDragOperation {
+        [NSDragOperation.copy, .link, .generic].first { drag.draggingSourceOperationMask.contains($0) } ?? []
+    }
+
     public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        hasFilesOver ? Self.operation(for: sender) : []
+        !hasFilesOver ? [] : scrap == nil ? Self.operation(for: sender) : Self.scrapOperation(for: sender)
     }
 
     public override func draggingExited(_ sender: NSDraggingInfo?) { filesLeft() }
@@ -158,6 +196,10 @@ public final class PetSpriteView: SKView {
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard hasFilesOver else { return false }
         hasFilesOver = false
+        if let scrap {
+            self.scrap = nil
+            return onScrapDropped?(scrap, sender.draggingLocation) ?? false
+        }
         return onFilesDropped?(Self.files(in: sender), sender.draggingLocation) ?? false
     }
 

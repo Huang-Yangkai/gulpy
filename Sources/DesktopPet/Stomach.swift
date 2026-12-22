@@ -53,6 +53,8 @@ final class Stomach {
         case noFolder
         /// It is in the folder it would go to already, or it is that folder, or holds it.
         case alreadyThere
+        /// It is to read what is in it, and it is no picture.
+        case noPicture
     }
 
     enum Outcome: Equatable, Sendable {

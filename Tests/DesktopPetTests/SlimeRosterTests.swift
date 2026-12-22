@@ -49,12 +49,12 @@ final class SlimeRosterTests: XCTestCase {
         let first = slimes.first.preferences
         let second = try XCTUnwrap(slimes.add()).preferences, third = try XCTUnwrap(slimes.add()).preferences
         second.scale = 1.7
-        second.digestedToFolder = true
+        second.job = .folder
         second.digestedFolderPath = "/tmp/a"
         second.digestionTime = 60
         second.savedOrigin = CGPoint(x: 5, y: 6)
         XCTAssertEqual(first.scale, 1)
-        XCTAssertFalse(first.digestedToFolder)
+        XCTAssertEqual(first.job, .trash)
         XCTAssertNil(third.digestedFolderPath)
         XCTAssertNil(first.savedOrigin)
 
@@ -122,7 +122,7 @@ final class SlimeRosterTests: XCTestCase {
         let place = folder.appendingPathComponent("归档", isDirectory: true)
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
         second.preferences.digestedFolderPath = place.path
-        second.preferences.digestedToFolder = true
+        second.preferences.job = .folder
 
         let files = try (1...5).map { try file("\($0).txt") }, view = try XCTUnwrap(second.pet?.spriteView)
         XCTAssertEqual(view.onFilesOver?(files), true)

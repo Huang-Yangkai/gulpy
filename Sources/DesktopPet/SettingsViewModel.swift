@@ -35,15 +35,18 @@ final class SettingsViewModel {
         panel.message = "喂它的文件会马上送到这里"
         return panel.runModal() == .OK ? panel.url : nil
     }
-    /// Whether files are sent to a folder. Switched on with none chosen yet, it asks for one, and
-    /// stays as it was if none is given.
-    var digestedToFolder: Bool {
-        get { preferences.digestedToFolder }
+    /// What it does with files. Told to send them with no folder chosen yet, it asks for one, and
+    /// goes on as it was if none is given.
+    var job: Job {
+        get { preferences.job }
         set {
-            if newValue, digestedFolder == nil, !chooseFolder() { return }
-            preferences.digestedToFolder = newValue
+            if newValue == .folder, digestedFolder == nil, !chooseFolder() { return }
+            preferences.job = newValue
+            if newValue == .read { TextReader.prepare() }
         }
     }
+    /// What the slimes remember, once the app has them.
+    var keepsakes: Keepsakes?
     /// The chosen folder, if it is (still) there.
     var digestedFolder: URL? {
         preferences.digestedFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }.flatMap { Stomach.isFolder($0) ? $0 : nil }
