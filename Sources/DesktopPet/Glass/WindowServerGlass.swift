@@ -66,6 +66,30 @@ final class WindowServerGlassView: NSView {
         }
     }
 
+    /// What the layers were last drawn from.
+    struct Picture {
+        let pose: GlassPose
+        let look: GlassRenderer.Look
+        let lens: MTLTexture?
+
+        /// Less than this, in points, nobody sees the body's edge move: it is under half a pixel.
+        static let unseen: CGFloat = 0.2
+
+        /// Whether drawing `other` instead would make no difference to the eye.
+        func looksLike(_ other: Picture) -> Bool {
+            guard lens === other.lens, look == other.look, pose.cell == other.pose.cell, pose.body == other.pose.body else { return false }
+            func corners(_ pose: GlassPose) -> [CGPoint] {
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map { (x: CGFloat, y: CGFloat) in
+                    CGPoint(x: pose.origin.x + x * pose.xAxis.dx + y * pose.yAxis.dx, y: pose.origin.y + x * pose.xAxis.dy + y * pose.yAxis.dy)
+                }
+            }
+            return zip(corners(pose), corners(other.pose)).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < Self.unseen }
+                && pose.grid == other.pose.grid
+        }
+    }
+    /// `nil` when they have to be drawn again whatever they show.
+    var shown: Picture?
+
     static let mapName = "displacement"
 
     let backdrop: CALayer
@@ -155,6 +179,7 @@ final class WindowServerGlassView: NSView {
     }
 
     private func layOut() {
+        shown = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let bounds = self.bounds

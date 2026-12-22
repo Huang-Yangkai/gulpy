@@ -351,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         pet.onDoubleClick = { [weak self, weak slime] in self?.care(.play, for: slime) }
         pet.onSound = { [weak self] sound in self?.play(sound) }
         pet.onSeeksCompany = { [weak self, weak pet] in pet.flatMap { self?.company.seek($0) } ?? false }
+        pet.crowd = { [weak self] in self?.company.pets().filter(\.isOut).count ?? 1 }
         pet.nearestPet = { [weak self] point in self?.company.nearest(to: point) }
         pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }
         pet.onFilesOffered = { [weak self, weak slime] files in slime.flatMap { self?.wouldEat(files, $0) } ?? false }

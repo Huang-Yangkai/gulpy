@@ -33,6 +33,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
     var onSeeksCompany: (() -> Bool)?
     /// The pet a file at this place of the screen is meant for; `nil` where there is only this one.
     var nearestPet: ((CGPoint) -> PetWindowController?)?
+    /// How many there are on the desktop, itself included.
+    var crowd: () -> Int = { 1 }
     /// The visit it is taking part in.
     private(set) var meeting: Meeting?
     private var onArrival: (() -> Void)?
@@ -1287,13 +1289,17 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         guard isRoamingEnabled, !roamingPaused, !isHidden, !isRoaming, !isPerformingActivity else { return }
         // The more active the pet, the sooner it starts something.
         let interval = delay ?? max(2, Double.random(in: 4.5...10.5) / preferences.activity
-            * DayRhythm.restfulness(at: clock(), enabled: preferences.keepsHours))
+            * DayRhythm.restfulness(at: clock(), enabled: preferences.keepsHours) * Self.patience(among: crowd()))
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.beginActivityBurst() }
         }
         RunLoop.main.add(timer, forMode: .common)
         roamTimer = timer
     }
+
+    /// How many times longer each waits before starting something where there are several: otherwise
+    /// something would be moving all the time, which is restless to look at and keeps the Mac busy.
+    static func patience(among count: Int) -> Double { 1 + 0.75 * Double(max(count, 1) - 1) }
 
     private func beginActivityBurst() {
         guard isRoamingEnabled, !roamingPaused, !isRoaming, !isPerformingActivity else { return }
@@ -1433,7 +1439,8 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         let next = min(max(x + points, min(low, x)), max(high, x))
         slimeX = next
         guard next != x else { return 0 }
-        window.setFrameOrigin(NSPoint(x: next, y: window.frame.minY))
+        // Moving a window costs as much as working out the body: not for less than a point.
+        if next.rounded() != shown { window.setFrameOrigin(NSPoint(x: next.rounded(), y: window.frame.minY)) }
         if isRoaming {
             roamPosition = window.frame.origin
         } else if !scene.isCarried, !isPerformingActivity, abs(points) > 0.3 {

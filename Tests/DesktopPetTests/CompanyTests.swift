@@ -119,3 +119,30 @@ final class CompanyTests: XCTestCase {
         XCTAssertEqual(pets[0].scene.headShare, 0.85, accuracy: 0.05)
     }
 }
+
+extension CompanyTests {
+    @MainActor
+    func testTheMoreThereAreTheLongerEachWaits() {
+        XCTAssertEqual(PetWindowController.patience(among: 1), 1, "one by itself is as lively as ever")
+        XCTAssertEqual(PetWindowController.patience(among: 3), 2.5)
+    }
+}
+
+/// Drawing the glass again when it would come out the same is what most of the work went into.
+final class GlassSkippingTests: XCTestCase {
+    func testOnlyWhatCanBeSeenIsDrawnAgain() {
+        func picture(height: CGFloat = 100, x: CGFloat = 0, node: Float = 0, cell: Int = 0, tint: Float = 0) -> WindowServerGlassView.Picture {
+            var look = GlassRenderer.Look()
+            look.tint = SIMD3(tint, 0, 0)
+            return .init(pose: GlassPose(grid: [SIMD4(node, 0, 0, 0)], cell: cell, origin: CGPoint(x: x, y: 0), xAxis: CGVector(dx: 100, dy: 0),
+                                         yAxis: CGVector(dx: 0, dy: height), body: CGRect(x: 0, y: 0, width: 1, height: 1)), look: look, lens: nil)
+        }
+        let shown = picture()
+        XCTAssertTrue(shown.looksLike(picture(height: 100.1)), "a breath too slight to see")
+        XCTAssertFalse(shown.looksLike(picture(height: 100.3)))
+        XCTAssertFalse(shown.looksLike(picture(x: 1)))
+        XCTAssertFalse(shown.looksLike(picture(node: 0.001)), "the shape itself has changed")
+        XCTAssertFalse(shown.looksLike(picture(cell: 1)))
+        XCTAssertFalse(shown.looksLike(picture(tint: 0.5)))
+    }
+}

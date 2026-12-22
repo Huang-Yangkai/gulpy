@@ -941,6 +941,17 @@ public final class PetScene: SKScene {
 
     /// The shape the body is drawn in: for each point of the grid, where it is and where it rests.
     private func drawnGrid() -> [SIMD4<Float>] {
+        let warp = sprite.warpGeometry
+        if let gridNow, gridNow.warp === warp { return gridNow.grid }
+        let grid = readGrid()
+        gridNow = (warp, grid)
+        return grid
+    }
+    /// The same until the sprite is given another shape: the glass, the hat and the belly all ask for
+    /// it, every frame.
+    private var gridNow: (warp: SKWarpGeometry?, grid: [SIMD4<Float>])?
+
+    private func readGrid() -> [SIMD4<Float>] {
         var grid: [SIMD4<Float>] = []
         if let warp = sprite.warpGeometry as? SKWarpGeometryGrid {
             for index in 0..<warp.vertexCount {

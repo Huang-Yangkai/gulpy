@@ -66,7 +66,7 @@ struct GlassUniforms {
 @MainActor
 public final class GlassRenderer {
     /// How strong the glass is. Its colour is the pet's own. Values are 0…1 unless said.
-    public struct Look {
+    public struct Look: Equatable {
         /// How strongly light is bent: 1 is as drawn, 0 shows the desktop as it is.
         public var strength: Float = 1
         /// How much of its colour the glass gives to the light passing through.
@@ -218,9 +218,12 @@ public final class GlassRenderer {
     /// Draws the window server's glass: the displacement map it bends the picture behind the window
     /// by, and the colour and the rim over it, each into its own layer of `view`.
     func draw(in view: WindowServerGlassView, pose: GlassPose, look: Look) {
-        guard view.window?.occlusionState.contains(.visible) == true,
-              let commands = commandQueue.makeCommandBuffer() else { return }
-        var drawn = false
+        guard view.window?.occlusionState.contains(.visible) == true else { return }
+        // Standing still, it only breathes: most frames would come out just like the one before.
+        let picture = WindowServerGlassView.Picture(pose: pose, look: look, lens: lens)
+        if let shown = view.shown, shown.looksLike(picture) { return }
+        guard let commands = commandQueue.makeCommandBuffer() else { return }
+        var drawn = 0
         for pass in WindowServerGlassView.Pass.allCases {
             let layer = view.layer(for: pass)
             guard layer.drawableSize.width >= 1, layer.drawableSize.height >= 1, let drawable = layer.nextDrawable() else { continue }
@@ -231,9 +234,10 @@ public final class GlassRenderer {
             target.colorAttachments[0].clearColor = pass.clearColor
             draw(pass, into: commands, target: target, size: view.bounds.size, pose: pose, look: look, field: view.field)
             commands.present(drawable)
-            drawn = true
+            drawn += 1
         }
-        if drawn { commands.commit() }
+        if drawn > 0 { commands.commit() }
+        view.shown = drawn == WindowServerGlassView.Pass.allCases.count ? picture : nil
     }
 
     /// One pass of the window server's glass into `target`, which is cleared first. `size` is the
