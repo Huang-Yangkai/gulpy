@@ -15,66 +15,53 @@ public enum PetSound: String, CaseIterable {
 }
 
 /// Plays them. Kept apart from the pet engine, which only asks for a sound by name.
-@MainActor
+///
+/// All of it happens on a queue of its own. Setting up the audio system takes a tenth of a second,
+/// and starting a sound took 20 to 100 ms even later on, whenever the speakers had gone to sleep:
+/// on the main thread that held up the pet just as it was picked up.
 enum PetSoundPlayer {
-    private static var loaded: [PetSound: AVAudioPlayer] = [:]
-    private static var isWarmingUp = false
+    private static let queue = DispatchQueue(label: "desktoppet.sounds", qos: .userInitiated)
+    /// Only touched on `queue`.
+    nonisolated(unsafe) private static var loaded: [PetSound: AVAudioPlayer] = [:]
+    nonisolated(unsafe) private static var isPrimed = false
+
+    /// How long a sound is, or `nil` if it is missing.
+    static func duration(of sound: PetSound) -> TimeInterval? { queue.sync { load(sound)?.duration } }
 
     /// The sound itself, loaded once and kept.
-    static func load(_ sound: PetSound) -> AVAudioPlayer? {
+    private static func load(_ sound: PetSound) -> AVAudioPlayer? {
         if let cached = loaded[sound] { return cached }
-        guard let player = makePlayer(sound) else { return nil }
-        loaded[sound] = player
-        return player
-    }
-
-    /// Loads every sound on a background thread, so that none of them holds up the pet when it is
-    /// first played. The first sound ever played sets up the whole audio system, which took the
-    /// main thread about a tenth of a second, right as the pet was poked or picked up; each further
-    /// sound took a few hundredths more.
-    static func warmUp() {
-        guard !isWarmingUp, loaded.count < PetSound.allCases.count else { return }
-        isWarmingUp = true
-        Task.detached(priority: .utility) {
-            let players = PreparedPlayers(PetSound.allCases.compactMap { sound in makePlayer(sound).map { (sound, $0) } })
-            // Starting to play for the first time loads the system's mixer as well, a few hundredths
-            // of a second more. A throwaway player does that here, without a sound: it is silent,
-            // stopped at once, and the players that are kept are not touched.
-            if let primer = makePlayer(.squish) {
-                primer.volume = 0
-                primer.play()
-                primer.stop()
-            }
-            await MainActor.run {
-                // A sound played meanwhile was loaded on the spot; that one is kept.
-                for (sound, player) in players.list where loaded[sound] == nil { loaded[sound] = player }
-                isWarmingUp = false
-            }
-        }
-    }
-
-    /// A player made and prepared on whatever thread calls it; it is only handed over afterwards.
-    private nonisolated static func makePlayer(_ sound: PetSound) -> AVAudioPlayer? {
         guard let url = Bundle.module.url(forResource: sound.rawValue, withExtension: "wav", subdirectory: "Resources/Sounds"),
               let player = try? AVAudioPlayer(contentsOf: url) else { return nil }
         player.enableRate = true
         player.prepareToPlay()
+        loaded[sound] = player
         return player
     }
 
-    /// Players made on the background thread, passed to the main one once; nothing else touches them.
-    private struct PreparedPlayers: @unchecked Sendable {
-        let list: [(PetSound, AVAudioPlayer)]
-        init(_ list: [(PetSound, AVAudioPlayer)]) { self.list = list }
+    /// Loads every sound, so that the first one played comes at once.
+    static func warmUp() {
+        queue.async {
+            for sound in PetSound.allCases { _ = load(sound) }
+            // Starting to play for the first time loads the system's mixer as well: done here,
+            // without a sound.
+            guard !isPrimed, let primer = load(.squish) else { return }
+            isPrimed = true
+            primer.volume = 0
+            primer.play()
+            primer.stop()
+        }
     }
 
     /// `volume` goes from 0 to 1.
     static func play(_ sound: PetSound, volume: Double) {
-        guard let player = load(sound) else { return }
-        // Never quite the same twice: a little faster or slower each time, which shifts the pitch too.
-        player.rate = Float(0.94 + Double.random(in: 0...0.12))
-        player.volume = Float(min(max(volume, 0), 1))
-        player.currentTime = 0
-        player.play()
+        queue.async {
+            guard let player = load(sound) else { return }
+            // Never quite the same twice: a little faster or slower each time, which shifts the pitch too.
+            player.rate = Float(0.94 + Double.random(in: 0...0.12))
+            player.volume = Float(min(max(volume, 0), 1))
+            player.currentTime = 0
+            player.play()
+        }
     }
 }

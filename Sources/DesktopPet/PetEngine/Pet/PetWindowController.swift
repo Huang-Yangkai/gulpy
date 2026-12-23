@@ -1341,7 +1341,10 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
     func requestActiveFrameRate(for duration: TimeInterval) {
         frameRateResetTask?.cancel()
         setPreferredFrameRate(Self.activeFrameRate)
-        let task = DispatchWorkItem { [weak self] in self?.updateFrameRate() }
+        let task = DispatchWorkItem { [weak self] in
+            self?.frameRateResetTask = nil
+            self?.updateFrameRate()
+        }
         frameRateResetTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: task)
     }
@@ -1354,7 +1357,9 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
     }
 
     private func updateFrameRate() {
-        let movingQuickly = isRoaming || spriteView.isPointerDown || Self.quickLooks.contains(scene.visualState)
+        // Asked for full frame rate for a while, it is not cut short by the button coming up or by
+        // a new look: that made it stutter on its way down.
+        let movingQuickly = frameRateResetTask != nil || isRoaming || spriteView.isPointerDown || scene.isCarried || Self.quickLooks.contains(scene.visualState)
         setPreferredFrameRate(movingQuickly ? Self.activeFrameRate : Self.restingFrameRate)
     }
 

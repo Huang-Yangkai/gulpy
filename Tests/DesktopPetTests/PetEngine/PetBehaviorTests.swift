@@ -650,11 +650,32 @@ final class PetBehaviorTests: XCTestCase {
     @MainActor
     func testEverySoundIsThereAndShort() {
         for sound in PetSound.allCases {
-            let player = PetSoundPlayer.load(sound)
-            XCTAssertNotNil(player, "\(sound).wav is missing from the app's resources")
-            XCTAssertGreaterThan(player?.duration ?? 0, 0.05, "\(sound)")
-            XCTAssertLessThan(player?.duration ?? 10, 1.0, "\(sound): a sound effect, not a tune")
+            let duration = PetSoundPlayer.duration(of: sound)
+            XCTAssertNotNil(duration, "\(sound).wav is missing from the app's resources")
+            XCTAssertGreaterThan(duration ?? 0, 0.05, "\(sound)")
+            XCTAssertLessThan(duration ?? 10, 1.0, "\(sound): a sound effect, not a tune")
         }
+    }
+
+    @MainActor
+    func testLetGoItStillRunsAtFullFrameRateWhileItComesDown() throws {
+        let before = PetScene.defaultUsesSlime
+        PetScene.defaultUsesSlime = true
+        defer { PetScene.defaultUsesSlime = before }
+        let preferences = PetPreferences(defaults: MemoryDefaults())
+        preferences.roamingEnabled = false
+        let pet = try PetWindowController(character: try XCTUnwrap(CharacterStore().active), preferences: preferences)
+        addTeardownBlock { @MainActor in pet.dismiss() }
+        pet.show()
+        pet.spriteView.onDragBegan?(CGPoint(x: 100, y: 60))
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        XCTAssertEqual(pet.framesPerSecond, PetWindowController.activeFrameRate, "for as long as it is held")
+        pet.spriteView.onDragEnded?()
+        // The button comes up right after, as in `mouseUp`.
+        pet.spriteView.onPointerDownChanged?(false)
+        XCTAssertEqual(pet.framesPerSecond, PetWindowController.activeFrameRate)
+        RunLoop.main.run(until: Date().addingTimeInterval(4))
+        XCTAssertEqual(pet.framesPerSecond, PetWindowController.restingFrameRate, "and then it rests again")
     }
 
     @MainActor
