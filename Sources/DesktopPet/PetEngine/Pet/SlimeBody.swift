@@ -64,6 +64,13 @@ struct SlimeBody: SoftBody {
     var cohesion: Double = 0.04
     /// How quickly the ground stops a particle sliding over it, per second.
     var friction: Double = 24
+    /// The same while it slides after being thrown or knocked. Its own hops are not to go astray,
+    /// however slippery the ground is.
+    var glideFriction: Double = 24
+    private var isGliding = false
+
+    /// From 0, slippery, to 1, sticky.
+    static func friction(for share: Double) -> Double { 0.8 * pow(75, share) }
     /// How much it rights itself when held by one point and hanging askew (0…1).
     var uprightness: Double = 0.55
     /// How far it is lifted when picked up, in body heights.
@@ -377,6 +384,7 @@ struct SlimeBody: SoftBody {
     mutating func release(velocity thrown: SIMD2<Double> = .zero) {
         atRest = false
         held = nil
+        isGliding = thrown.x != 0
         for k in velocity.indices { velocity[k] += thrown }
         lastWindowSpeed = nil
     }
@@ -387,6 +395,7 @@ struct SlimeBody: SoftBody {
     /// then a spring up and away.
     mutating func startHop(dx: Double, height: Double) {
         guard held == nil, hop == nil, !isAirborne else { return }
+        isGliding = false
         hop = (dx, height, 0.13)
     }
 
@@ -398,6 +407,21 @@ struct SlimeBody: SoftBody {
         for k in velocity.indices { mean += mass[k] * velocity[k].x }
         mean /= totalMass
         for k in velocity.indices { velocity[k].x -= mean * 1.4 }
+    }
+
+    /// How fast it is going along the ground, to the right, in body heights per second.
+    var speedAlong: Double {
+        var along = 0.0
+        for k in velocity.indices { along += mass[k] * velocity[k].x }
+        return along / totalMass
+    }
+
+    /// Knocked by something: it goes flying at this speed, on top of what it was doing.
+    mutating func knock(by speed: SIMD2<Double>) {
+        atRest = false
+        hop = nil
+        isGliding = true
+        for k in velocity.indices { velocity[k] += speed }
     }
 
     /// Whether it is standing still enough to hop: on the ground, not held, not about to hop, and
@@ -649,7 +673,7 @@ struct SlimeBody: SoftBody {
     }
 
     private mutating func onTheGround(before: [SIMD2<Double>], h: Double) {
-        let grip = 1 - exp(-friction * h)
+        let grip = 1 - exp(-(isGliding ? glideFriction : friction) * h)
         // Held up, it hangs in the air: the ground is wherever it is put down.
         guard held == nil else { return }
         // Sliding over the ground slows it down as a whole; the base may still spread out or draw

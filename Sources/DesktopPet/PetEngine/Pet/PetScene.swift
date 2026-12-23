@@ -699,7 +699,8 @@ public final class PetScene: SKScene {
 
     /// Let go: it falls back onto the ground, which it lands on with a jolt. `landed` is called once
     /// it is down, unless it was picked up again before that.
-    public func endCarry(landed: (() -> Void)? = nil) {
+    /// Without `throwing` it does not carry on with the hand's movement by itself.
+    public func endCarry(throwing: Bool = true, landed: (() -> Void)? = nil) {
         guard isCarried else { return }
         isCarried = false
         if usesSlime {
@@ -708,7 +709,11 @@ public final class PetScene: SKScene {
             let height = max(bodyHeight, 1)
             let thrown = SIMD2(min(max(Double(handVelocity.dx / height) * Self.throwShare, -10), 10),
                                min(max(Double(handVelocity.dy / height) * Self.throwShare, -4), 2))
-            withSlime { $0.release(velocity: thrown) }
+            let friction = glideFriction
+            withSlime {
+                $0.glideFriction = friction
+                $0.release(velocity: throwing ? thrown : .zero)
+            }
             landedAfterCarry = landed
             onQuickMotion?(2.5)
             return
@@ -765,6 +770,24 @@ public final class PetScene: SKScene {
         jelly.poke(at: unit, strength: 0.7)
         onQuickMotion?(0.8)
     }
+
+    /// Knocked along the ground at this many body heights per second, to the right if above 0.
+    func knock(by speed: Double, up: Double? = nil) {
+        let friction = glideFriction
+        withSlime {
+            $0.glideFriction = friction
+            $0.knock(by: SIMD2(speed, up ?? min(abs(speed) * 0.35, 2)))
+        }
+        onQuickMotion?(2)
+    }
+
+    /// How quickly the ground stops it when it has been thrown.
+    var glideFriction: Double = 24
+
+    /// How fast the slime is going along the ground, in body heights per second.
+    var speedAlong: Double { slime?.speedAlong ?? 0 }
+    /// How far its lowest point is off the ground, in points.
+    var heightOffGround: CGFloat { CGFloat(slime?.heightOffGround ?? 0) * bodyHeight }
 
     /// Whether the slime is moving itself along: in the air, or sliding after a hop or a throw.
     public var isMovingByItself: Bool { slime.map { !$0.canHop || $0.isAirborne } ?? false }

@@ -144,6 +144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.petController?.demoPetting() }
             case "throw":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.petController?.demoThrow() }
+            case "drop":
+                // Thrown from high up: with a fixed ground it comes down on it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.petController?.demoThrow(from: 300) }
             case "poke":
                 for index in 0..<PetWindowController.pokesToAnnoy {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(index) * 0.3) { [weak self] in
@@ -386,6 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             // Once it is down: a bubble does not go along with it.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { pet?.say(line) }
         }
+        pet.bumper.everyone = { [weak self] in self?.company.pets() ?? [] }
         pet.crowd = { [weak self] in self?.company.pets().filter(\.isOut).count ?? 1 }
         pet.nearestPet = { [weak self] point in self?.company.nearest(to: point) }
         pet.onHandled = { [weak self, weak slime] handling in slime.map { self?.handled(handling, $0) } }

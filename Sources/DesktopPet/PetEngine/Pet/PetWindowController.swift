@@ -39,6 +39,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
     var nearestPet: ((CGPoint) -> PetWindowController?)?
     /// Takes it onto other apps' windows.
     private(set) lazy var climber = Climber(pet: self)
+    private(set) lazy var bumper = Bumper(pet: self)
     /// How many there are on the desktop, itself included.
     var crowd: () -> Int = { 1 }
     /// The visit it is taking part in.
@@ -269,6 +270,8 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
 
     public func show() {
         isHidden = false
+        scene.glideFriction = SlimeBody.friction(for: preferences.groundFriction)
+        standOnTheGround()
         spriteView.isPaused = false
         displayLink?.isPaused = false
         window.orderFrontRegardless()
@@ -973,7 +976,20 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
     /// Whether nothing is going on with it.
     var isIdle: Bool {
         !isHidden && !isRoaming && !isPerformingActivity && !scene.isCarried && slideSpeed == nil && food == .none
-            && !spriteView.isPointerDown && !scene.isMovingByItself
+            && !spriteView.isPointerDown && !scene.isMovingByItself && !climber.isInTheAir
+    }
+    /// Whether it may move out of another one's place.
+    var mayStepAside: Bool { isIdle && !roamingPaused && meeting == nil && question == nil && spriteView.pulled == nil }
+
+    /// Another one has run into it, hard: off it goes, and where it stops it stays.
+    func knocked(by speed: Double) {
+        // Asking something, or being fed, it goes on with that.
+        if question == nil, food == .none, !spriteView.isPointerDown {
+            cancelRoaming()
+            scheduleRoam(after: 3)
+        }
+        scene.knock(by: speed)
+        onSound?(.land)
     }
 
     /// Takes part in a visit, which from now on says what it does, until it leaves or is called away.
@@ -1037,6 +1053,50 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
 
     /// Where its window has its lower edge when its feet are at `y`.
     func originY(standingAt y: CGFloat) -> CGFloat { y - window.bodyInsets.bottom }
+
+    /// Where its window has its lower edge when it stands on the ground that is the same for all;
+    /// `nil` if the ground is wherever it is put down.
+    var fixedGround: CGFloat? {
+        guard preferences.groundIsFixed, let visible = visibleFrame else { return nil }
+        let feet = min(visible.minY + visible.height * preferences.groundHeight, visible.maxY - bodyFrame.height)
+        return originY(standingAt: feet).rounded()
+    }
+
+    /// The ground may have been moved, or it may not be standing on it.
+    private func standOnTheGround(falling: Bool = false) {
+        guard let ground = fixedGround else { return }
+        homeOrigin.y = ground
+        persistHomeOrigin()
+        guard climber.perch == nil, !scene.isCarried, window.frame.minY != ground else { return }
+        cancelRoaming()
+        if falling, window.frame.minY > ground + 8 { return drop(to: ground) }
+        climber.letGo()
+        window.setFrameOrigin(CGPoint(x: window.frame.minX, y: ground))
+        scheduleRoam(after: 2.5)
+    }
+
+    /// In mid-air with nothing under it: down it goes, along with the way it was thrown.
+    private func drop(to ground: CGFloat, velocity: CGVector = .zero, dizzy: Bool = false) {
+        isPerformingActivity = true
+        requestActiveFrameRate(for: 2)
+        climber.drop(to: ground, velocity: velocity) { [weak self] speed in
+            guard let self else { return }
+            self.isPerformingActivity = false
+            self.homeOrigin = self.window.frame.origin
+            self.persistHomeOrigin()
+            self.scene.playWobble(intensity: 1.2)
+            self.onSound?(.land)
+            // It slides on.
+            if abs(speed.dx) > 60 { self.scene.knock(by: Double(speed.dx / max(self.bodyFrame.height, 1)), up: 0) }
+            if dizzy {
+                self.playReaction(.dizzy, duration: 2.4)
+                self.onHandled?(.dizzied)
+            } else {
+                self.scene.setState(self.restingState)
+                self.scheduleRoam(after: 2.5)
+            }
+        }
+    }
 
     /// Carried along with what it sits on.
     func shift(by step: CGVector) {
@@ -1130,6 +1190,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
         cancelRoaming()
         climber.letGo()
         window.setFrameOrigin(origin)
+        if let ground = fixedGround { window.setFrameOrigin(CGPoint(x: origin.x, y: ground)) }
         homeOrigin = window.frame.origin
         persistHomeOrigin()
         scheduleRoam(after: 2.5)
@@ -1139,6 +1200,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
         cancelRoaming()
         goHomeAtOnce()
         window.setFrameOrigin(window.frame.origin)
+        if let ground = fixedGround { window.setFrameOrigin(CGPoint(x: window.frame.minX, y: ground)) }
         homeOrigin = window.frame.origin
         persistHomeOrigin()
         scheduleRoam(after: 2.5)
@@ -1254,10 +1316,16 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
             applyRestingState()
         case .dressesUp:
             dressUp()
+        case .groundIsFixed:
+            standOnTheGround(falling: true)
+        case .groundHeight:
+            standOnTheGround()
+        case .groundFriction:
+            scene.glideFriction = SlimeBody.friction(for: preferences.groundFriction)
         case .climbs:
             if !preferences.climbs { climber.fall() }
         case .name, .job, .digestedFolderPath, .digestionTime,
-             .visits, .sensesMac, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
+             .visits, .collides, .sensesMac, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break
         }
@@ -1323,6 +1391,12 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
         // Let go: it drops back onto the ground and lands with a wobble. The sound waits for the
         // short fall to be over. Shaken hard, it is dizzy for a while after.
         let dizzy = scene.wasShakenHard
+        if let ground = fixedGround {
+            homeOrigin.y = ground
+            persistHomeOrigin()
+            // Lying on it already it slides along, as it does on any ground.
+            if abs(window.frame.minY - ground) > 2 { return letGo(above: ground, dizzy: dizzy, homeBefore: homeBefore) }
+        }
         // Let go on the move, it is thrown: it slides on along the ground (see `updateSlide`).
         let thrown = scene.handVelocity.dx
         // A slime is thrown by its own physics, and moves the window as it goes (`slimeMoved`).
@@ -1354,6 +1428,36 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
         }
     }
 
+    /// Let go off the ground there is for all. It may have been put on a window; otherwise it falls.
+    private func letGo(above ground: CGFloat, dizzy: Bool, homeBefore: CGPoint) {
+        let hand = scene.handVelocity, height = max(bodyFrame.height, 1)
+        let speed = CGVector(dx: min(max(hand.dx * PetScene.throwShare, -height * 10), height * 10),
+                             dy: min(max(hand.dy * PetScene.throwShare, -1200), 1200))
+        isPerformingActivity = true
+        scene.endCarry(throwing: false)
+        let fall = { [weak self] in
+            // Picked up again meanwhile, it is up to that hand.
+            guard let self, !self.scene.isCarried, self.climber.perch == nil else { return }
+            guard self.window.frame.minY < ground else { return self.drop(to: ground, velocity: speed, dizzy: dizzy) }
+            // From below it hops up.
+            self.isPerformingActivity = false
+            self.scene.setState(self.restingState)
+            self.climber.jumpOver(to: self.window.frame.minX, y: ground, height: 0)
+            self.scheduleRoam(after: 2.5)
+        }
+        guard preferences.climbs, !dizzy, abs(hand.dx) < Self.throwSpeed else { return fall() }
+        climber.grab { [weak self] grabbed in
+            guard let self, grabbed else { return fall() }
+            self.homeOrigin = CGPoint(x: homeBefore.x, y: ground)
+            self.persistHomeOrigin()
+            self.isPerformingActivity = false
+            self.scene.setState(self.restingState)
+            self.scene.playWobble(intensity: 0.8)
+            self.onSound?(.land)
+            self.scheduleRoam(after: 2.5)
+        }
+    }
+
     /// For checking what being carried looks like without a mouse: picks the pet up where a hand
     /// would, shakes it left and right, holds still while it settles, and lets go. The same code
     /// path as a real drag, only the movement comes from a timer.
@@ -1381,10 +1485,11 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
 
     /// For checking what being thrown looks like without a mouse: picks the pet up, swings it
     /// quickly towards the roomier side of the screen and lets go mid-swing.
-    public func demoThrow() {
+    public func demoThrow(from height: CGFloat = 0) {
         guard let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
         let way: CGFloat = window.frame.midX > visible.midX ? -1 : 1
         beginUserDrag(at: NSPoint(x: window.frame.width / 2, y: window.frame.height * 0.62))
+        if height > 0 { window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY + height)) }
         var step = 0
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
             Task { @MainActor in
@@ -1469,6 +1574,8 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
 
     private func beginActivityBurst() {
         guard isRoamingEnabled, !roamingPaused, !isRoaming, !isPerformingActivity else { return }
+        // Still sliding along, or falling.
+        guard !scene.isMovingByItself, !climber.isInTheAir else { return scheduleRoam(after: 1) }
         if climber.perch != nil {
             // It does not stay up there for good.
             if Double.random(in: 0..<1) < 0.25 { return climber.getDown() }
@@ -1582,6 +1689,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
     private func startMovement(to target: CGPoint, returningHome: Bool) {
         let current = window.frame.origin
         isRoaming = true
+        bumper.passes = false
         isReturningHome = returningHome
         roamTarget = target
         roamPosition = current
@@ -1616,19 +1724,25 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
         // slime moves a fraction of one in a frame as it comes to a stop.
         let shown = window.frame.minX
         let x = slimeX.flatMap { abs($0 - shown) < 1 ? $0 : nil } ?? shown
-        let next = min(max(x + points, min(low, x)), max(high, x))
+        let next = bumper.stop(from: x, to: min(max(x + points, min(low, x)), max(high, x)))
         slimeX = next
         guard next != x else { return 0 }
         // Moving a window costs as much as working out the body: not for less than a point.
         if next.rounded() != shown { window.setFrameOrigin(NSPoint(x: next.rounded(), y: window.frame.minY)) }
         if isRoaming {
             roamPosition = window.frame.origin
-        } else if !scene.isCarried, !isPerformingActivity, climber.perch == nil, abs(points) > 0.3 {
+        } else if !scene.isCarried, !isPerformingActivity, climber.perch == nil, !climber.isInTheAir, abs(points) > 0.3 {
+            // On slippery ground it goes on for longer than a throw was given.
+            let now = CACurrentMediaTime()
+            if now - lastSlideFrames > 0.4 {
+                lastSlideFrames = now
+                requestActiveFrameRate(for: 0.8)
+            }
             // Thrown: wherever it comes to rest is its new place.
             homeOrigin = window.frame.origin
             slideSettleWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
+                guard let self, !self.scene.isCarried, !self.climber.isInTheAir, self.climber.perch == nil else { return }
                 self.homeOrigin = self.window.frame.origin
                 self.persistHomeOrigin()
                 self.scheduleRoam(after: 2.5)
@@ -1646,6 +1760,8 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
         return PetWindow.horizontalRange(size: window.frame.size, insets: window.bodyInsets, in: visible)
     }
 
+    private var lastSlideFrames: TimeInterval = 0
+
     /// Hops taken on the present stroll, to give up on one that gets nowhere.
     private var slimeHops = 0
     private var hopsAllowed = 40
@@ -1653,6 +1769,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
     /// One step of hopping towards the roaming target: another hop as soon as it has found its
     /// feet after the last, until it is there.
     private func updateSlimeRoaming(target: CGPoint) {
+        guard !climber.isInTheAir else { return }
         // A target past where it can go (by the edge of the screen) would never be reached.
         let goal = groundRange.map { min(max(target.x, $0.0), $0.1) } ?? target.x
         let remaining = goal - window.frame.minX
@@ -1665,6 +1782,22 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
             return
         }
         guard !scene.isMovingByItself else { return }
+        switch bumper.way(to: goal, hop: hopLength) {
+        case .clear: break
+        case .over(let place) where onArrival != nil || isReturningHome || Bool.random():
+            return climber.jumpOver(to: place, height: bumper.height(to: place))
+        case _ where onArrival != nil:
+            // Expected somewhere, it gets there.
+            bumper.passes = true
+        default:
+            if isReturningHome, climber.perch == nil {
+                // Someone else is standing there now: this will do as well.
+                homeOrigin = window.frame.origin
+                persistHomeOrigin()
+            }
+            slimeHops = 0
+            return reachedRoamTarget(at: window.frame.origin)
+        }
         slimeHops += 1
         let length = min(abs(remaining), hopLength * CGFloat.random(in: 0.8...1.1))
         scene.hop(by: remaining > 0 ? length : -length, height: Double.random(in: 0.11...0.16))
@@ -1673,6 +1806,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
     @objc private func displayLinkDidFire(_ displayLink: CADisplayLink) {
         climber.update(at: displayLink.timestamp, buttonDown: NSEvent.pressedMouseButtons & 1 != 0)
         updateRoaming(at: displayLink.timestamp)
+        bumper.update(at: displayLink.timestamp)
         updateSlide(at: displayLink.timestamp)
         if !pointerIsMadeUp {
             let buttonDown = NSEvent.pressedMouseButtons & 1 != 0
@@ -1841,6 +1975,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
 
     private func reachedRoamTarget(at origin: CGPoint) {
         isRoaming = false
+        bumper.passes = false
         roamTarget = nil
         roamPosition = nil
         roamVelocity = .zero
@@ -1890,6 +2025,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
         roamTimer?.invalidate()
         roamTimer = nil
         isRoaming = false
+        bumper.passes = false
         isReturningHome = false
         isPerformingActivity = false
         activitiesRemaining = 0

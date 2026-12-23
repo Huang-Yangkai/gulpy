@@ -437,7 +437,18 @@ private struct BehaviourPage: View {
                 if viewModel.slimes.count > 1 {
                     Toggle(isOn: $preferences.visits) { Named("互相串门", "会去找别的史莱姆打招呼、推推挤挤、靠着打盹") }
                         .disabled(!preferences.roamingEnabled)
+                    Toggle(isOn: $preferences.collides) { Named("互相碰撞", "走路会被别的史莱姆挡住，甩出去能把它撞开") }
                 }
+            }
+
+            Section("地面") {
+                Toggle(isOn: $preferences.groundIsFixed) { Named("固定地面", "拎到哪里松手都会落回地面；关掉就是放到哪站在哪") }
+                if preferences.groundIsFixed {
+                    SliderRow(title: "地面高度", value: $preferences.groundHeight, range: PetPreferences.groundHeightRange,
+                              note: "拖动时它们会跟着移动", low: "低", high: "高")
+                }
+                SliderRow(title: "摩擦力", value: $preferences.groundFriction, range: 0...1,
+                          note: "越滑，甩出去溜得越远", low: "滑", high: "涩")
             }
 
             Section("作息") {

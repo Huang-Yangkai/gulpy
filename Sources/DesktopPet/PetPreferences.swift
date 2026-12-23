@@ -36,7 +36,7 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, sensesMac, asksAboutDownloads, downloadsFolderPath, colourDepth
+             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, collides, groundIsFixed, groundHeight, groundFriction, sensesMac, asksAboutDownloads, downloadsFolderPath, colourDepth
 
         /// Whether each slime has its own.
         var isOwn: Bool {
@@ -161,6 +161,27 @@ public final class PetPreferences {
         didSet { if climbs != oldValue { changed(.climbs) } }
     }
 
+    /// Whether there is one ground for all, which they fall back to wherever they are let go;
+    /// otherwise the ground is wherever each is put down.
+    public var groundIsFixed: Bool {
+        didSet { if groundIsFixed != oldValue { changed(.groundIsFixed) } }
+    }
+    /// How high up that ground is, as a share of the screen above the Dock.
+    public var groundHeight: Double {
+        didSet { if groundHeight != oldValue { changed(.groundHeight) } }
+    }
+    static let groundHeightRange: ClosedRange<Double> = 0...0.8
+    /// How soon a thrown one comes to a stop, from 0 (it slides for long) to 1 (it stops at once).
+    public var groundFriction: Double {
+        didSet { if groundFriction != oldValue { changed(.groundFriction) } }
+    }
+    static let usualFriction = 0.79
+
+    /// Whether the slimes are in each other's way (see `Bumper`).
+    public var collides: Bool {
+        didSet { if collides != oldValue { changed(.collides) } }
+    }
+
     /// Whether the slimes go to see each other, while they may move about.
     public var visits: Bool {
         didSet { if visits != oldValue { changed(.visits) } }
@@ -231,6 +252,10 @@ public final class PetPreferences {
         dressesUp = flag(.dressesUp) ?? true
         visits = flag(.visits) ?? true
         climbs = flag(.climbs) ?? true
+        collides = flag(.collides) ?? true
+        groundIsFixed = flag(.groundIsFixed) ?? false
+        groundHeight = Self.clamp(number(.groundHeight) ?? 0, to: Self.groundHeightRange)
+        groundFriction = Self.clamp(number(.groundFriction) ?? Self.usualFriction, to: 0...1)
         sensesMac = flag(.sensesMac) ?? true
         asksAboutDownloads = flag(.asksAboutDownloads) ?? false
         downloadsFolderPath = defaults.object(forKey: defaultsKey(.downloadsFolderPath)) as? String
@@ -265,6 +290,10 @@ public final class PetPreferences {
         case .dressesUp: dressesUp = other.dressesUp
         case .visits: visits = other.visits
         case .climbs: climbs = other.climbs
+        case .collides: collides = other.collides
+        case .groundIsFixed: groundIsFixed = other.groundIsFixed
+        case .groundHeight: groundHeight = other.groundHeight
+        case .groundFriction: groundFriction = other.groundFriction
         case .sensesMac: sensesMac = other.sensesMac
         case .asksAboutDownloads: asksAboutDownloads = other.asksAboutDownloads
         case .downloadsFolderPath: downloadsFolderPath = other.downloadsFolderPath
@@ -371,6 +400,10 @@ public final class PetPreferences {
         case .dressesUp: defaults.set(dressesUp, forKey: name)
         case .visits: defaults.set(visits, forKey: name)
         case .climbs: defaults.set(climbs, forKey: name)
+        case .collides: defaults.set(collides, forKey: name)
+        case .groundIsFixed: defaults.set(groundIsFixed, forKey: name)
+        case .groundHeight: defaults.set(groundHeight, forKey: name)
+        case .groundFriction: defaults.set(groundFriction, forKey: name)
         case .sensesMac: defaults.set(sensesMac, forKey: name)
         case .asksAboutDownloads: defaults.set(asksAboutDownloads, forKey: name)
         case .downloadsFolderPath:
