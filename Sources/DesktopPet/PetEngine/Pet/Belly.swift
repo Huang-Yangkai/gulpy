@@ -64,6 +64,9 @@ final class Belly {
     /// Given for when it was eaten, it is only held: it does not dissolve, and can be pulled out.
     nonisolated static let kept = Date.distantFuture
 
+    /// Whether what is in there only floats: nothing going down or coming up, and no bubbles.
+    var isStill: Bool { bubbles.isEmpty && items.allSatisfy { if case .afloat = $0.stage { return $0.isKept }; return false } }
+
     static let mouth = CGPoint(x: 0, y: 0.30)
     /// Where things come to float, clear of the face: to either side of it, then under the mouth.
     static let slots = [CGPoint(x: 0.47, y: 0.23), CGPoint(x: -0.47, y: 0.23), CGPoint(x: 0, y: 0.13)]

@@ -7,7 +7,7 @@ import SwiftUI
 // Local changes: sizes and roaming read from `PetPreferences`, frame rate follows what the pet is
 // doing, and it can be resized by gesture and hidden.
 @MainActor
-public final class PetWindowController: NSObject, NSWindowDelegate {
+public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelegate {
     public var onPrimaryClick: (() -> Void)?
     public var onDoubleClick: (() -> Void)?
     public var menuProvider: (() -> NSMenu?)?
@@ -155,6 +155,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
         window = PetWindow(contentView: hostView, origin: origin, size: size)
         super.init()
         window.delegate = self
+        spriteView.delegate = self
         applyAlwaysOnTop()
         // The glass has to be drawn in the very shape the scene has put the body in this frame.
         scene.onFrame = { [weak self] in self?.drawGlass() }
@@ -572,6 +573,7 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     /// Draws the glass in the shape the scene has just put the body in.
     private func drawGlass() {
+        scene.drawsEveryFrame = scene.isRefracting && !usesWindowServerGlass
         guard scene.isRefracting else { return }
         if usesSystemGlass {
             if #available(macOS 26.0, *) { updateSystemGlass() }
@@ -1278,6 +1280,10 @@ public final class PetWindowController: NSObject, NSWindowDelegate {
 
     /// The looks that move fast enough to need every frame; everything else is slow enough at half.
     private static let quickLooks: Set<PetVisualState> = [.walkLeft, .walkRight, .happy, .dizzy]
+
+    public nonisolated func view(_ view: SKView, shouldRenderAtTime time: TimeInterval) -> Bool {
+        MainActor.assumeIsolated { !scene.canWait() }
+    }
 
     private func updateFrameRate() {
         let movingQuickly = isRoaming || spriteView.isPointerDown || Self.quickLooks.contains(scene.visualState)

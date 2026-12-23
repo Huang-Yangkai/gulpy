@@ -84,7 +84,7 @@ public final class PetScene: SKScene {
     // Looking around: the face layer slides a little, towards the cursor when it is near, otherwise
     // in a glance of its own every few seconds.
     /// How far the face may slide, as a fraction of the body's width and height.
-    private static let lookRange = CGPoint(x: 0.035, y: 0.022)
+    static let lookRange = CGPoint(x: 0.035, y: 0.022)
     private var glance: CGPoint = .zero
     private var glanceEndsAt: TimeInterval = 0
     private var nextGlanceAt: TimeInterval = 0
@@ -810,11 +810,79 @@ public final class PetScene: SKScene {
         }
     }
 
+    // MARK: - Standing still
+
+    /// It only breathes: how it stood, and when that has gone far enough to be seen.
+    private struct Rest {
+        let state: PetVisualState
+        let children: Int
+        let glance: CGPoint
+        /// By `clock`.
+        let until: TimeInterval
+    }
+    private var rest: Rest?
+    /// Tests set their own.
+    var clock: () -> TimeInterval = { CACurrentMediaTime() }
+    /// Where the corners of the drawing and the face were at the last frame.
+    private var lastPlaces: (at: TimeInterval, points: [CGPoint])?
+    /// Whether every frame has to be drawn whatever it does itself, as when the glass shows a film
+    /// of the screen.
+    var drawsEveryFrame = false
+    /// Between two frames nothing moves further than this, in points, while it stands still: a
+    /// quarter of a pixel. Waiting that long for the next frame cannot be told from drawing more.
+    static let unseenStep: CGFloat = 0.125
+    static let longestWait: TimeInterval = 0.1
+
+    /// Whether the next frame can wait: most of what a frame costs is not drawing it but handing it
+    /// to the system, thirty times a second for every pet. Anything that happens ends it at once.
+    func canWait() -> Bool {
+        guard let rest, clock() < rest.until, rest.state == visualState, rest.children == children.count,
+              !isCarried, !jelly.isActive, !watchesPointer, scriptedGlance == nil, eyesShutRequest == nil else { return false }
+        // The breath alone moves the face a hair, and with it which way the pointer is.
+        let glance = lookOffset(at: NSEvent.mouseLocation)
+        return hypot(glance.x - rest.glance.x, glance.y - rest.glance.y) < Self.unseenStep
+    }
+
+    /// Works out, at the end of a frame, how long the next one can wait.
+    private func seeHowStill(_ time: TimeInterval) {
+        let box = CGRect(x: -sprite.anchorPoint.x * sprite.size.width, y: -sprite.anchorPoint.y * sprite.size.height,
+                         width: sprite.size.width, height: sprite.size.height)
+        let points = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.minX, y: box.maxY),
+                      CGPoint(x: box.maxX, y: box.maxY), details.position].map { sprite.convert($0, to: self) }
+        defer { lastPlaces = (time, points) }
+        rest = nil
+        guard !drawsEveryFrame, visualState == .idle, frameCells.count == 1, eyeTrackingConfig == nil, eyesShutUntil == nil,
+              !isCarried, !jelly.isActive, belly.isStill, !sweats, let last = lastPlaces, time > last.at, time - last.at < 0.2 else { return }
+        let moved = zip(points, last.points).map { hypot($0.x - $1.x, $0.y - $1.y) }
+        // The face only ever goes one ordinary frame's way at a time (`step`), however long that was.
+        var speed = max(moved.dropLast().max()! / CGFloat(time - last.at), moved.last! / CGFloat(min(time - last.at, 1.0 / 30)))
+        // What is afloat in there bobs a little by itself.
+        if !belly.isEmpty { speed += bodyHeight * 0.02 }
+        let wait = min(Double(Self.unseenStep / max(speed, 0.001)), Self.longestWait)
+        let glance = lookOffset(at: NSEvent.mouseLocation)
+        // With no pointer to look at it glances about by itself: not later than it means to.
+        let turns = glance == .zero ? (glanceEndsAt > time ? glanceEndsAt : max(nextGlanceAt, time)) : .infinity
+        let soonest = min(time + wait, turns, nextBlinkAt ?? .infinity)
+        rest = Rest(state: visualState, children: children.count, glance: glance, until: clock() + soonest - time)
+    }
+
+    private func lookOffset(at cursor: CGPoint) -> CGPoint {
+        guard !details.isHidden, let window = view?.window else { return .zero }
+        let face = window.convertPoint(toScreen: CGPoint(x: size.width / 2, y: bodyBase + bodyHeight * 0.47))
+        return Self.lookOffset(cursor: cursor, face: face, bodySize: sprite.size)
+    }
+
+    /// The time since the last frame, for what goes by it. After a wait it is one frame's: whatever
+    /// began meanwhile begins now, rather than being well on its way.
+    private func step(since last: TimeInterval?, at time: TimeInterval) -> TimeInterval {
+        last.map { min(max(time - $0, 0), rest == nil ? 0.1 : 1.0 / 30) } ?? 1.0 / 60
+    }
+
     /// Runs the soft body for this frame: tells it how the window moved, lets it swing, and draws
     /// the shape it is in now.
     private func updateJelly(currentTime: TimeInterval) {
         guard let window = view?.window else { return }
-        let step = lastJellyUpdate.map { min(max(currentTime - $0, 0), 0.1) } ?? 1.0 / 60
+        let step = step(since: lastJellyUpdate, at: currentTime)
         lastJellyUpdate = currentTime
         let origin = CGPoint(x: window.frame.minX, y: window.frame.minY)
         var speed: CGVector?
@@ -1306,7 +1374,7 @@ public final class PetScene: SKScene {
                              y: glance.y * Self.lookRange.y * sprite.size.height)
         }
         // Ease towards it rather than snapping, whatever the frame rate: it settles in about a quarter of a second.
-        let step = lastLookUpdate.map { min(max(currentTime - $0, 0), 0.1) } ?? 1.0 / 60
+        let step = step(since: lastLookUpdate, at: currentTime)
         lastLookUpdate = currentTime
         let blend = CGFloat(1 - pow(0.002, step))
         target = CGPoint(x: target.x + faceOffset.x, y: target.y + faceOffset.y)
@@ -1324,6 +1392,7 @@ public final class PetScene: SKScene {
         updateHeld()
         updateSweat(currentTime)
         onFrame?()
+        seeHowStill(currentTime)
         guard eyeVisibleStates.contains(visualState.rawValue),
               eyeTrackingConfig != nil,
               let window = view?.window,
