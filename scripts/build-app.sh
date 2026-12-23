@@ -7,8 +7,9 @@
 set -euo pipefail
 
 PROJECT_DIR="${0:A:h:h}"
-BUILD_DIR="$PROJECT_DIR/.build/release"
-APP_DIR="$PROJECT_DIR/dist/Gulpy.app"
+# scripts/make-dmg.sh has it built somewhere else, and for both kinds of Mac.
+APP_DIR="${GULPY_APP_DIR:-$PROJECT_DIR/dist/Gulpy.app}"
+BUILD_OPTIONS=(-c release ${=GULPY_BUILD_OPTIONS:-})
 CONTENTS_DIR="$APP_DIR/Contents"
 
 if pgrep -f "$APP_DIR/Contents/MacOS/Gulpy" >/dev/null; then
@@ -17,7 +18,8 @@ if pgrep -f "$APP_DIR/Contents/MacOS/Gulpy" >/dev/null; then
 fi
 
 cd "$PROJECT_DIR"
-swift build -c release
+swift build "${BUILD_OPTIONS[@]}"
+BUILD_DIR="$(swift build "${BUILD_OPTIONS[@]}" --show-bin-path)"
 
 if [[ -d "$APP_DIR" ]]; then
   rm -rf "$APP_DIR"
@@ -36,6 +38,7 @@ cp -R "$RESOURCE_BUNDLE" "$CONTENTS_DIR/Resources/"
 # The app icon, named by CFBundleIconFile in Info.plist.
 cp "$PROJECT_DIR/Support/AppIcon.icns" "$CONTENTS_DIR/Resources/AppIcon.icns"
 
+cp "$PROJECT_DIR/THIRD_PARTY_NOTICES.md" "$CONTENTS_DIR/Resources/"
 cp "$PROJECT_DIR/Support/Info.plist" "$CONTENTS_DIR/Info.plist"
 # Ad-hoc signature: enough to run locally. Distributing needs a real Developer ID signature.
 codesign --force --deep --sign - "$APP_DIR"
