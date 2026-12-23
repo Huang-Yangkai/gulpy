@@ -36,12 +36,12 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, collides, groundIsFixed, groundHeight, groundFriction, sensesMac, asksAboutDownloads, downloadsFolderPath, colourDepth
+             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, collides, groundIsFixed, groundHeight, groundFriction, sensesMac, asksAboutDownloads, downloadsFolderPath, colourDepth, isAway
 
         /// Whether each slime has its own.
         var isOwn: Bool {
             switch self {
-            case .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime: return true
+            case .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime, .isAway: return true
             default: return false
             }
         }
@@ -201,6 +201,11 @@ public final class PetPreferences {
         didSet { if digestionTime != oldValue { changed(.digestionTime) } }
     }
     public static let digestionTimes: [Double] = [10, 60, 600, 1800, 3600]
+    /// Whether it has been put away: not on the desktop, but with everything of its own kept for when
+    /// it is called back. Set it through `SlimeRoster`, which sees to it that one is always left.
+    public internal(set) var isAway: Bool {
+        didSet { if isAway != oldValue { changed(.isAway) } }
+    }
 
     private let defaults: UserDefaults
     private var observers: [UUID: (Key) -> Void] = [:]
@@ -264,6 +269,7 @@ public final class PetPreferences {
         job = (defaults.object(forKey: defaultsKey(.job)) as? String).flatMap(Job.init(rawValue:)) ?? (sends == true ? .folder : .trash)
         digestedFolderPath = defaults.object(forKey: defaultsKey(.digestedFolderPath)) as? String
         digestionTime = number(.digestionTime).flatMap { Self.digestionTimes.contains($0) ? $0 : nil } ?? 600
+        isAway = flag(.isAway) ?? false
         name = defaults.object(forKey: defaultsKey(.name)) as? String
         mainToken = main?.observe { [weak self] key in
             if let self, let main = self.main { self.share(key, from: main) }
@@ -297,7 +303,7 @@ public final class PetPreferences {
         case .sensesMac: sensesMac = other.sensesMac
         case .asksAboutDownloads: asksAboutDownloads = other.asksAboutDownloads
         case .downloadsFolderPath: downloadsFolderPath = other.downloadsFolderPath
-        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime: break
+        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime, .isAway: break
         }
     }
 
@@ -411,6 +417,7 @@ public final class PetPreferences {
         case .digestedFolderPath:
             if let digestedFolderPath { defaults.set(digestedFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .digestionTime: defaults.set(digestionTime, forKey: name)
+        case .isAway: defaults.set(isAway, forKey: name)
         }
     }
 }

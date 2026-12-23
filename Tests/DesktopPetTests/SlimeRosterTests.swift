@@ -253,4 +253,115 @@ final class SlimeRosterTests: XCTestCase {
         slimes.remove(second)
         XCTAssertTrue(model.chosen === slimes.first)
     }
+
+    // MARK: - Putting them away
+
+    @MainActor
+    func testWhoIsPutAwayIsRememberedAndOneIsAlwaysLeft() throws {
+        let defaults = MemoryDefaults(), slimes = roster(defaults)
+        let first = slimes.first, second = slimes.add(), third = slimes.add()
+        slimes.putAway(first)
+        slimes.putAway(third)
+        XCTAssertEqual(slimes.out.map(\.id), [second.id])
+        XCTAssertEqual(roster(defaults).out.map(\.id), [second.id], "after a relaunch as well")
+
+        slimes.putAway(second)
+        XCTAssertTrue(slimes.areHidden)
+        XCTAssertEqual(slimes.out.count, 0)
+        XCTAssertEqual(roster(defaults).out.map(\.id), [second.id], "the last one is only hidden for now")
+        slimes.showAgain()
+        XCTAssertEqual(slimes.out.map(\.id), [second.id], "just those that were out before")
+
+        slimes.hideAll()
+        slimes.callOut(third)
+        XCTAssertEqual(slimes.out.map(\.id), [third.id], "called out while all are hidden, it comes alone")
+        slimes.remove(third)
+        XCTAssertEqual(slimes.out.map(\.id), [Slime.firstID], "the only one out is gone: the first takes its place")
+        slimes.callAllOut()
+        XCTAssertEqual(slimes.out.count, 2)
+
+        for slime in slimes.slimes { slime.preferences.isAway = true }
+        XCTAssertEqual(roster(defaults).out.map(\.id), [Slime.firstID], "never a launch with nobody there")
+    }
+
+    @MainActor
+    func testOnePutAwayComesBackJustAsItWas() throws {
+        let slimes = roster(MemoryDefaults()), pocket = Pocket()
+        slimes.first.preferences.soundEnabled = false
+        slimes.first.preferences.roamingEnabled = false
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(), roster: slimes, keepsakes: Keepsakes(), pocket: pocket)
+        let second = try XCTUnwrap(delegate.addSlime()), third = try XCTUnwrap(delegate.addSlime())
+        defer { for slime in [second, third] { delegate.removeSlime(slime) } }
+        second.preferences.bodyColorHex = "#123456"
+        second.preferences.name = "小明"
+        second.preferences.setScale(0.8)
+        let meal = try second.stomach.eat(file("a.txt")).get()
+        let held = try XCTUnwrap(pocket.take([file("b.txt")], for: second.id))
+        let window = try XCTUnwrap(second.pet?.window), place = window.frame
+
+        delegate.setOut(false, second)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(second.pet, "it costs nothing while it is away")
+        XCTAssertEqual(third.pet?.window.isVisible, true, "the others stay")
+        XCTAssertEqual(second.stomach.meals.map(\.id), [meal.id])
+
+        delegate.setOut(true, second)
+        let pet = try XCTUnwrap(second.pet)
+        XCTAssertTrue(pet.window.isVisible)
+        XCTAssertEqual(pet.window.frame.minX, place.minX, accuracy: 1)
+        XCTAssertEqual(pet.window.frame.minY, place.minY, accuracy: 1)
+        XCTAssertEqual(pet.window.frame.width, place.width, accuracy: 1)
+        XCTAssertEqual(second.preferences.name, "小明")
+        XCTAssertEqual(second.preferences.bodyColorHex, "#123456")
+        XCTAssertNotNil(pet.scene.belly.progress(of: meal.id), "what it ate is in its belly again")
+        XCTAssertNotNil(pet.scene.belly.progress(of: held.id), "and what it holds")
+    }
+
+    @MainActor
+    func testHidingAllAndShowingThemLeavesThoseThatWerePutAwayWhereTheyAre() throws {
+        let slimes = roster(MemoryDefaults())
+        slimes.first.preferences.soundEnabled = false
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(), roster: slimes, keepsakes: Keepsakes(), pocket: Pocket())
+        let second = try XCTUnwrap(delegate.addSlime()), third = try XCTUnwrap(delegate.addSlime())
+        defer {
+            for slime in [second, third] { delegate.removeSlime(slime) }
+            slimes.first.pet?.dismiss()
+        }
+        func shown() -> [String] { slimes.slimes.filter { $0.pet?.window.isVisible == true }.map(\.id) }
+        delegate.keepOnly(second)
+        XCTAssertEqual(shown(), [second.id])
+        delegate.hidePet()
+        XCTAssertEqual(shown(), [])
+        delegate.showPet()
+        XCTAssertEqual(shown(), [second.id])
+        delegate.callAllOut()
+        XCTAssertEqual(shown(), [Slime.firstID, second.id, third.id])
+
+        delegate.keepOnly(third)
+        delegate.removeSlime(third)
+        XCTAssertEqual(shown(), [Slime.firstID], "someone is always there")
+    }
+
+    @MainActor
+    func testTheMenusSayWhoIsOut() throws {
+        let slimes = roster(MemoryDefaults())
+        slimes.first.preferences.careEnabled = false
+        slimes.first.preferences.name = "果冻"
+        let second = slimes.add()
+        let delegate = AppDelegate(settingsViewModel: SettingsViewModel(), roster: slimes, keepsakes: Keepsakes(), pocket: Pocket())
+        func menu(_ slime: Slime? = nil) -> NSMenu {
+            let menu = NSMenu()
+            delegate.populate(menu, for: slime)
+            return menu
+        }
+        XCTAssertEqual(menu().items.map(\.title), ["设置…", "", "显示哪些", "全部隐藏", "退出"])
+        XCTAssertEqual(menu(second).items.map(\.title), ["设置…", "", "显示哪些", "只留「天蓝」", "隐藏「天蓝」", "退出"])
+        slimes.putAway(second)
+        let who = try XCTUnwrap(menu().items[2].submenu)
+        XCTAssertEqual(who.items.map(\.title), ["果冻", "天蓝", "", "全部叫出来"])
+        XCTAssertEqual(who.items.prefix(2).map(\.state), [.on, .off])
+        XCTAssertEqual(menu().items[3].title, "隐藏")
+        slimes.hideAll()
+        XCTAssertEqual(menu().items[3].title, "显示")
+    }
 }

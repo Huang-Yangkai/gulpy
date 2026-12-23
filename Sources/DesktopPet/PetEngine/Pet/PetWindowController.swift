@@ -1324,7 +1324,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
             scene.glideFriction = SlimeBody.friction(for: preferences.groundFriction)
         case .climbs:
             if !preferences.climbs { climber.fall() }
-        case .name, .job, .digestedFolderPath, .digestionTime,
+        case .name, .job, .digestedFolderPath, .digestionTime, .isAway,
              .visits, .collides, .sensesMac, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break

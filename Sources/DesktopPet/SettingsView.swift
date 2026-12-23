@@ -107,7 +107,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 10)
             Spacer(minLength: 10)
-            MemoryLine(count: viewModel.slimes.count).padding(.bottom, 12)
+            MemoryLine(count: viewModel.slimes.filter(viewModel.isOut).count).padding(.bottom, 12)
         }
         .frame(width: 180)
         .background(SidebarMaterial().ignoresSafeArea())
@@ -147,16 +147,19 @@ private struct SlimePicker: View {
     }
 
     private func tile(_ slime: Slime) -> some View {
-        let isChosen = slime.id == viewModel.chosen?.id, name = viewModel.name(of: slime.preferences)
+        let isChosen = slime.id == viewModel.chosen?.id, isOut = viewModel.isOut(slime)
+        let name = viewModel.name(of: slime.preferences) + (isOut ? "" : "（已隐藏）")
         return Button { viewModel.chosenID = slime.id } label: {
             PetPortrait(character: viewModel.activeCharacter, mood: .happy, colour: slime.preferences.bodyColor)
                 .frame(width: 32, height: 28)
+                .opacity(isOut ? 1 : 0.35)
                 .padding(3)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isChosen ? Color.accentColor.opacity(0.28) : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu { Button(isOut ? "隐藏" : "叫出来") { viewModel.onSetOut?(slime, !isOut) } }
         .help(name)
         .accessibilityLabel(name)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
@@ -291,6 +294,11 @@ private struct AppearancePage: View {
                               prompt: Text(viewModel.activeCharacter?.manifest.displayName ?? ""))
                 }
             }
+            Section {
+                Toggle(isOn: $viewModel.isOut) {
+                    Named("显示在桌面上", "关掉只是先收起来，样子、设置和肚子里的东西都留着，随时能再叫出来")
+                }
+            }
             // With only one to choose from there is nothing to choose.
             if viewModel.characters.count > 1 {
                 Section {
@@ -369,7 +377,7 @@ private struct AppearancePage: View {
                 Button("送走", role: .destructive) { viewModel.onRemoveSlime?(slime) }
                 Button("留下", role: .cancel) {}
             } message: {
-                Text("它的名字、颜色和文件去处都不会保留。肚子里的文件会先放回原处。")
+                Text("它的名字、颜色和文件去处都不会保留。肚子里的文件会先放回原处。只是暂时不想看到它，关掉上面的“显示在桌面上”就行。")
             }
         }
     }

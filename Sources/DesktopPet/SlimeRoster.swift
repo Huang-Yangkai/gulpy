@@ -50,6 +50,7 @@ final class SlimeRoster {
         slimes = [Slime(id: Slime.firstID, preferences: preferences, stomach: Stomach(root: stomachs))]
         let others = defaults.object(forKey: Self.key) as? [String] ?? []
         slimes += others.map(make)
+        keepOneOut()
     }
 
     subscript(id: String?) -> Slime? { slimes.first { $0.id == id } }
@@ -74,6 +75,7 @@ final class SlimeRoster {
         slime.preferences.opacity = first.preferences.opacity
         slime.preferences.colourDepth = first.preferences.colourDepth
         slimes.append(slime)
+        areHidden = false
         save()
         return slime
     }
@@ -84,6 +86,48 @@ final class SlimeRoster {
         slimes.removeAll { $0 === slime }
         save()
         slime.preferences.forget()
+        keepOneOut()
+    }
+
+    // MARK: - On the desktop or not
+
+    /// All of them are out of sight for now. Not remembered: the next launch shows those that were out.
+    /// Which ones are put away, on the other hand, is (`PetPreferences.isAway`), and never all of them,
+    /// so that there is always someone to show.
+    private(set) var areHidden = false
+
+    func isOut(_ slime: Slime) -> Bool { !areHidden && !slime.preferences.isAway }
+    var out: [Slime] { slimes.filter(isOut) }
+
+    func hideAll() { areHidden = true }
+    /// Has those out again that were before all were hidden.
+    func showAgain() { areHidden = false }
+
+    /// Has one come out. While all are hidden it comes alone, and the others are put away.
+    func callOut(_ slime: Slime) {
+        if areHidden { return keepOnly(slime) }
+        slime.preferences.isAway = false
+    }
+
+    /// Puts one away. The last one out is only hidden.
+    func putAway(_ slime: Slime) {
+        guard isOut(slime) else { return }
+        if out.count == 1 { areHidden = true } else { slime.preferences.isAway = true }
+    }
+
+    func keepOnly(_ slime: Slime) {
+        slime.preferences.isAway = false
+        for other in slimes where other !== slime { other.preferences.isAway = true }
+        areHidden = false
+    }
+
+    func callAllOut() {
+        for slime in slimes { slime.preferences.isAway = false }
+        areHidden = false
+    }
+
+    private func keepOneOut() {
+        if slimes.allSatisfy(\.preferences.isAway) { first.preferences.isAway = false }
     }
 
     private func save() {

@@ -120,6 +120,14 @@ final class SettingsViewModel {
     /// Has another slime come along, and returns it.
     var onAddSlime: (() -> Slime?)?
     var onRemoveSlime: ((Slime) -> Void)?
+    /// Has a slime come out onto the desktop, or puts it away.
+    var onSetOut: ((Slime, Bool) -> Void)?
+    /// Whether the chosen one is on the desktop.
+    var isOut: Bool {
+        get { chosen.map(isOut) ?? true }
+        set { if let chosen { onSetOut?(chosen, newValue) } }
+    }
+    func isOut(_ slime: Slime) -> Bool { roster?.isOut(slime) ?? true }
 
     func addSlime() {
         if let slime = onAddSlime?() { chosenID = slime.id }
