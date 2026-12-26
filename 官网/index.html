@@ -1,0 +1,1481 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gulpy — 会吃文件的 Mac 桌面果冻史莱姆</title>
+<meta name="description" content="Gulpy 是住在 Mac 桌面上的果冻史莱姆：把文件拖到它嘴边，它会吃下去，再按你的设置删除、送到文件夹、认字或打包。不联网，需要 macOS 14 或更新。">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/icon-256.png">
+<link rel="preload" as="image" href="assets/anim/h-enter.webp" fetchpriority="high">
+<script>document.documentElement.classList.add('js');</script>
+<style>
+/* 可调的值都放在这里 */
+:root {
+  color-scheme: light dark;
+  --bg: #f6f8f9;
+  --surface: #ffffff;
+  --surface-2: #edf1f3;
+  --ink: #17242b;
+  --ink-2: #40525c;
+  --ink-3: #5b6e78;
+  --line: #d7dee2;
+  --accent: #0e7a5f;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(14, 122, 95, .09);
+  --glass: rgba(246, 248, 249, .8);
+  /* 它住的那张桌面：黄昏蓝的壁纸（图片没到之前先用这组颜色垫着），头顶的气泡压在它上面 */
+  --desk-a: #1c2444;
+  --desk-b: #1d3d59;
+  --desk-c: #37807e;
+  --desk-halo: 0 28px 64px -30px rgba(44, 118, 116, .6);
+  --bubble: rgba(27, 35, 39, .88);
+  --on-bubble: #ffffff;
+  --shadow: 0 1px 2px rgba(16, 24, 32, .06), 0 14px 34px rgba(16, 24, 32, .09);
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  --spring: cubic-bezier(.3, 1.5, .5, 1);
+  --fall: cubic-bezier(.45, 0, 1, .55);
+  --font: ui-rounded, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 18px;
+  --radius-s: 12px;
+  --w: 1040px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1518;
+    --surface: #161d21;
+    --surface-2: #1d262b;
+    --ink: #e6ecef;
+    --ink-2: #b5c2c9;
+    --ink-3: #8e9da5;
+    --line: #2a343a;
+    --accent: #5fd9ae;
+    --on-accent: #06201c;
+    --accent-soft: rgba(95, 217, 174, .1);
+    --glass: rgba(15, 21, 24, .78);
+    --desk-halo: 0 28px 70px -30px rgba(44, 118, 116, .75);
+    --bubble: rgba(22, 29, 33, .9);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 18px 44px rgba(0, 0, 0, .38);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 84px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 17px/1.75 var(--font);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+img { display: block; max-width: 100%; height: auto; }
+figure { margin: 0; }
+h1, h2, h3 { text-wrap: balance; }
+.nb { white-space: nowrap; }
+p { text-wrap: pretty; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+.desk :focus-visible { outline-color: #fff; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+.wrap { max-width: var(--w); margin: 0 auto; padding-inline: clamp(18px, 4vw, 28px); }
+.visually-hidden {
+  position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.skip-link {
+  position: absolute; left: 16px; top: -64px; z-index: 60;
+  padding: 12px 16px; border-radius: 10px; background: var(--accent); color: var(--on-accent);
+  font-weight: 600; text-decoration: none;
+}
+.skip-link:focus { top: 12px; }
+
+/* 页眉：贴在顶上，内容从它下面过去时磨成一层毛玻璃 */
+.site-head {
+  position: sticky; top: 0; z-index: 50; padding: 10px 0;
+  background: var(--bg); border-bottom: 1px solid transparent;
+  transition: border-color .15s ease;
+}
+@supports (backdrop-filter: blur(4px)) or (-webkit-backdrop-filter: blur(4px)) {
+  .site-head {
+    background: var(--glass);
+    -webkit-backdrop-filter: blur(14px) saturate(1.6); backdrop-filter: blur(14px) saturate(1.6);
+  }
+}
+.site-head.is-stuck { border-color: var(--line); }
+.head-row { display: flex; align-items: center; gap: 20px; }
+.brand {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-size: 20px; font-weight: 700; letter-spacing: -.02em; line-height: 1;
+  color: var(--ink); text-decoration: none; min-height: 44px;
+}
+.brand img { width: 30px; height: 30px; }
+.site-head nav { display: flex; gap: 2px; margin-left: auto; }
+.site-head nav a {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px;
+  font-size: 15px; color: var(--ink-2); text-decoration: none; border-radius: 10px;
+  transition: background-color .15s ease, color .15s ease;
+}
+.site-head nav a:hover { background: var(--surface-2); color: var(--ink); }
+.site-head nav a[aria-current] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+.site-head nav svg { width: 15px; height: 15px; }
+
+/* 按钮 */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 48px; padding: 0 22px; border-radius: var(--radius-s);
+  font: 600 16px/1.2 var(--font); text-decoration: none; cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform .12s ease, background-color .15s ease, filter .15s ease;
+}
+.btn svg { width: 18px; height: 18px; flex: none; }
+.btn-primary { background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow); }
+.btn-primary:hover { filter: brightness(1.07); }
+.btn-primary:active { transform: translateY(1px); }
+.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn-ghost:hover { background: var(--surface-2); }
+.btn-sm { min-height: 40px; padding: 0 16px; font-size: 15px; border-radius: 10px; }
+@media (max-width: 760px) {
+  .site-head nav { display: none; }
+  .site-head .btn { margin-left: auto; }
+}
+
+/* 首屏 */
+.hero { padding: 24px 0 72px; }
+.hero-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  gap: clamp(20px, 4vw, 56px); align-items: center;
+}
+.eyebrow {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 14px;
+  font-size: 13px; font-weight: 600; letter-spacing: .08em; color: var(--accent);
+}
+.eyebrow .num { font-variant-numeric: tabular-nums; letter-spacing: .06em; }
+h1 {
+  margin: 0 0 16px; font-size: clamp(30px, 2.3vw + 20px, 52px);
+  line-height: 1.18; font-weight: 600; letter-spacing: -.005em;
+}
+.lede {
+  margin: 0 0 26px; max-width: 34em;
+  font-size: clamp(17px, .45vw + 15.5px, 19px); line-height: 1.75; color: var(--ink-2);
+}
+.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 22px; }
+.facts {
+  display: grid; grid-template-columns: repeat(2, max-content); gap: 2px 28px; margin: 0; padding: 0; list-style: none;
+  font-size: 14px; line-height: 1.9; color: var(--ink-3); font-variant-numeric: tabular-nums;
+}
+
+/* 「桌面」：史莱姆站在同一张壁纸上，页面里所有的画面都是它住的那张桌子 */
+.desk {
+  position: relative; overflow: hidden; isolation: isolate; container-type: inline-size;
+  border-radius: var(--radius);
+  background: var(--desk) center / 100% 100% no-repeat,
+              linear-gradient(160deg, var(--desk-a) 0%, var(--desk-b) 55%, var(--desk-c) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), var(--shadow), var(--desk-halo);
+  user-select: none; -webkit-user-select: none;
+}
+.desk img { -webkit-user-drag: none; }
+.hero-stage { aspect-ratio: 5 / 4; --desk: url(assets/desk-hero.webp); }
+.tile-shot { aspect-ratio: 8 / 7; --desk: url(assets/desk-tile.webp); }
+.tile-shot > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tile-shot > img.still {
+  inset: auto; left: 50%; bottom: 6%; width: auto; height: 88%; max-width: 90%; object-fit: contain; translate: -50% 0;
+}
+
+/* 首屏的它：嘴边、头顶和脚下的位置都按录制时的画面量过 */
+.pet {
+  position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; object-fit: cover;
+  transform-origin: 50% 9%;
+  /* 四边化开一点，拎起来或者被捏了一下、画面挪动时，露出来的还是同一张壁纸 */
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent),
+                      linear-gradient(180deg, transparent, #000 7%, #000 93%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent),
+              linear-gradient(180deg, transparent, #000 7%, #000 93%, transparent);
+  mask-composite: intersect;
+}
+.hero-stage.is-hung .pet { translate: var(--tx, 0) var(--ty, 0); scale: .8; }
+.hero-stage.is-falling .pet {
+  scale: 1; translate: 0 0;
+  transition: translate .46s var(--fall), scale .46s var(--fall);
+}
+.pet.squash { transform-origin: 50% 82%; animation: squash .52s var(--ease) both; }
+@keyframes squash {
+  0% { scale: 1 1; } 28% { scale: 1.16 .82; } 58% { scale: .92 1.1; } 82% { scale: 1.05 .96; } 100% { scale: 1 1; }
+}
+.pet-hit {
+  position: absolute; left: 13%; top: 25%; z-index: 1; width: 74%; height: 62%;
+  padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: grab;
+  touch-action: manipulation;
+}
+.pet-hit:active { cursor: grabbing; }
+.hero-stage.is-hung .pet-hit { cursor: grabbing; }
+
+/* 桌上的文件 */
+.files { position: absolute; inset: 0; z-index: 2; margin: 0; padding: 0; list-style: none; pointer-events: none; }
+.files.is-locked .file { pointer-events: none; }
+.file {
+  position: absolute; left: var(--x); top: var(--y); width: 15.5%;
+  display: grid; justify-items: center; gap: 6px; padding: 2%; margin: 0; border: 0; background: none;
+  color: #fff; font: 500 clamp(12px, 2.4cqw, 12.5px)/1.25 var(--font); text-align: center; white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(8, 16, 24,.65);
+  cursor: grab; pointer-events: auto; touch-action: manipulation;
+  translate: var(--dx, 0) var(--dy, 0); scale: var(--s, 1); opacity: var(--o, 1);
+  transition: translate .3s var(--ease), scale .3s var(--ease), opacity .26s ease;
+}
+.file.is-dragging { cursor: grabbing; transition: opacity .26s ease; z-index: 3; }
+.file.is-dragging i { box-shadow: 0 14px 26px rgba(8, 16, 24, .45), inset 0 0 0 1px rgba(0, 0, 0, .04); }
+.file.is-back { transition: translate .34s var(--spring), scale .3s var(--ease), opacity .26s ease; }
+.file.is-gone { visibility: hidden; }
+.file.is-eaten { pointer-events: none; }
+.hero-stage.is-aiming .file.is-dragging i { outline: 3px solid #fff; outline-offset: 3px; }
+.file i {
+  position: relative; display: block; width: 100%; aspect-ratio: 4 / 5; border-radius: 12%; overflow: hidden;
+  background: rgba(255, 255, 255, .95); color: #6d7d87;
+  box-shadow: 0 6px 14px rgba(8, 16, 24, .38), inset 0 0 0 1px rgba(0, 0, 0, .04);
+  transition: box-shadow .15s ease;
+}
+.file i::before {                       /* 折起来的那个角 */
+  content: ""; position: absolute; top: 0; right: 0; width: 30%; height: 30%;
+  background: linear-gradient(to bottom left, transparent 50%, #cfd6db 50%);
+}
+.file i svg { position: absolute; inset: 12% 14% 10%; width: 72%; height: 78%; }
+
+/* 气泡：和它自己头顶的那个一样，深色的一小条 */
+.desk .bubble {
+  position: absolute; left: 50%; top: 3.5%; z-index: 4; margin: 0; isolation: isolate;
+  width: max-content; max-width: 60%; padding: .5em .85em; border-radius: .85em;
+  background: var(--bubble); color: var(--on-bubble);
+  font: 500 clamp(12px, 2.9cqw, 14.5px)/1.45 var(--font); text-align: center; text-wrap: balance;
+  box-shadow: 0 8px 22px rgba(8, 14, 20, .28);
+  translate: -50% 0; transform-origin: 50% 100%; pointer-events: none;
+}
+.desk.tile-shot .bubble { top: 2.5%; max-width: 88%; font-size: clamp(12px, 4.3cqw, 15px); }
+.bubble::after {
+  content: ""; position: absolute; z-index: -1; left: 50%; bottom: -.3em; width: .7em; height: .7em;
+  background: inherit; border-radius: 0 0 .15em 0; rotate: 45deg;
+}
+.bubble[hidden] { display: none; }
+.bubble.pop { animation: pop .26s var(--spring) both; }
+@keyframes pop { from { opacity: 0; transform: scale(.84); } to { opacity: 1; transform: none; } }
+
+.stage-hint {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin: 12px 2px 0;
+  font-size: 14px; line-height: 1.65; color: var(--ink-3);
+}
+.stage-hint .coarse { display: none; }
+@media (pointer: coarse) { .stage-hint .fine { display: none; } .stage-hint .coarse { display: inline; } }
+.motion, .again {
+  display: inline-grid; place-items: center; border: 0; color: #fff; cursor: pointer;
+  background: rgba(20, 28, 32, .55); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  transition: background-color .15s ease, opacity .15s ease;
+}
+.motion {
+  grid-auto-flow: column; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: 999px;
+  font: 500 13px/1 var(--font); background: var(--surface); color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px var(--line); -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.motion:hover { background: var(--surface-2); }
+.motion svg, .again svg { width: 14px; height: 14px; }
+.motion[aria-pressed="true"] .i-pause, .motion[aria-pressed="false"] .i-play { display: none; }
+.again { position: absolute; right: 10px; bottom: 10px; z-index: 5; width: 36px; height: 36px; border-radius: 50%; opacity: .72; }
+.again:hover, .again:focus-visible { opacity: 1; background: rgba(20, 28, 32, .8); }
+html.no-motion .again { display: none; }
+
+/* 章节 */
+.section { padding: 72px 0; border-top: 1px solid var(--line); }
+.sec-head { max-width: 44em; margin-bottom: 36px; }
+.sec-head h2 { margin: 0 0 12px; font-size: clamp(24px, 1.5vw + 16px, 34px); line-height: 1.3; font-weight: 600; }
+.sec-head p { margin: 0; font-size: 17px; color: var(--ink-2); }
+/* 进到视野里才轻轻落下来（系统设了「减少动态」就不动） */
+.js .reveal { opacity: 0; translate: 0 14px; }
+.js .reveal.is-in {
+  opacity: 1; translate: 0 0;
+  transition: opacity .55s ease-out, translate .55s var(--ease);
+  transition-delay: calc(var(--i, 0) * 70ms);
+}
+@media (prefers-reduced-motion: reduce) { .js .reveal { opacity: 1; translate: none; } }
+
+/* 五种去向：点一项，左边就演一段 */
+.split {
+  display: grid; grid-template-columns: minmax(0, .98fr) minmax(0, 1.02fr);
+  gap: clamp(24px, 5vw, 64px); align-items: center;
+}
+.split h2 { margin: 0 0 14px; font-size: clamp(24px, 1.5vw + 16px, 34px); line-height: 1.3; font-weight: 600; }
+.split p { margin: 0 0 16px; font-size: 17px; line-height: 1.8; color: var(--ink-2); }
+.split p:last-child { margin-bottom: 0; }
+.split .eyebrow { margin: 0 0 14px; font-size: 13px; color: var(--accent); }
+.tile-cap { margin: 12px 2px 0; font-size: 14px; line-height: 1.65; color: var(--ink-3); }
+.jobs { margin: 0; padding: 0; list-style: none; }
+.job {
+  display: grid; grid-template-columns: 30px 1fr; gap: 14px; padding: 14px 12px 14px 4px;
+  border-top: 1px solid var(--line); border-radius: 0 12px 12px 0; cursor: pointer;
+  transition: background-color .15s ease;
+}
+.job:first-child { border-top: 0; padding-top: 4px; }
+.job:last-child { padding-bottom: 4px; }
+.job:hover { background: var(--surface-2); }
+.job.is-on { background: var(--accent-soft); }
+.job > svg { width: 24px; height: 24px; margin-top: 4px; color: var(--ink); }
+.job h3 { margin: 0 0 2px; font-size: 17px; font-weight: 600; line-height: 1.6; }
+.job h3 button { padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.job h3 button:focus-visible { outline-offset: 4px; }
+.job.is-on h3 button::after {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 9px; border-radius: 50%;
+  background: var(--accent); vertical-align: .2em;
+}
+.job p { margin: 0; font-size: 15px; line-height: 1.75; color: var(--ink-2); }
+.said { display: block; margin-top: 4px; font-size: 13.5px; color: var(--ink-3); }
+.said::before { content: "它说："; }
+
+/* 三张一组的生活瞬间 */
+.snaps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; margin: 0; padding: 0; list-style: none; }
+.snap h3 { margin: 14px 0 2px; font-size: 17px; font-weight: 600; line-height: 1.6; }
+.snap p { margin: 0; font-size: 14.5px; line-height: 1.7; color: var(--ink-2); }
+
+/* 照顾 */
+.care {
+  display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+  gap: clamp(24px, 5vw, 56px); align-items: center; margin-top: 56px;
+}
+.care h3 { margin: 0 0 8px; font-size: 20px; font-weight: 600; line-height: 1.5; }
+.care p { margin: 0 0 18px; font-size: 16px; line-height: 1.75; color: var(--ink-2); }
+.care-btns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.care-btn {
+  display: grid; justify-items: center; gap: 8px; min-height: 76px; padding: 12px 6px;
+  border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); color: var(--ink);
+  font: 600 15px/1.2 var(--font); cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, transform .12s ease;
+}
+.care-btn svg { width: 24px; height: 24px; color: var(--accent); }
+.care-btn:hover { background: var(--surface-2); }
+.care-btn:active { transform: scale(.97); }
+.care-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+
+/* 外观 */
+.look {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(24px, 5vw, 56px); align-items: start;
+}
+.look > figure { position: sticky; top: 84px; align-self: start; }
+.look-stage { aspect-ratio: 5 / 4; --desk: url(assets/desk-hero.webp); }
+.look-stage > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform-origin: 50% 82%; }
+.look-stage > img.still { inset: auto; bottom: 7%; left: 50%; width: 69%; height: auto; object-fit: contain; translate: -50% 0; }
+.look-stage .clip {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent),
+                      linear-gradient(180deg, transparent, #000 7%, #000 93%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent),
+              linear-gradient(180deg, transparent, #000 7%, #000 93%, transparent);
+  mask-composite: intersect;
+}
+.is-boing { animation: boing .52s var(--ease) both; }
+@keyframes boing {
+  0% { scale: 1 1; } 30% { scale: 1.14 .84; } 60% { scale: .93 1.09; } 82% { scale: 1.04 .97; } 100% { scale: 1 1; }
+}
+/* 颜色用原生的单选钮，键盘左右键就能切换 */
+.swatches { display: flex; flex-wrap: wrap; gap: 12px 12px; margin: 12px 0 0; }
+.swatch {
+  position: relative; display: grid; justify-items: center; gap: 8px; min-width: 60px; padding: 6px;
+  border-radius: 12px; cursor: pointer; font: 400 13px/1.4 var(--font); color: var(--ink-2);
+}
+.swatch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.swatch i {
+  display: block; width: 40px; height: 40px; border-radius: 50%; background: var(--c);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .14), inset 0 -8px 12px rgba(0, 0, 0, .1), inset 0 8px 12px rgba(255, 255, 255, .45);
+  transition: transform .15s ease;
+}
+.swatch:hover i { transform: translateY(-2px); }
+.swatch input:checked + i { outline: 3px solid var(--accent); outline-offset: 3px; }
+.swatch input:checked ~ span { font-weight: 600; color: var(--ink); }
+.swatch input:focus-visible + i { outline: 3px solid var(--ink); outline-offset: 3px; }
+.swatch:active i { transform: scale(.94); }
+.label { margin: 30px 0 6px; font-size: 15px; font-weight: 600; }
+.label.first { margin-top: 0; }
+.spec { margin: 0; border-top: 1px solid var(--line); }
+.spec > div { display: grid; grid-template-columns: 6.2em 1fr; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.spec dt { margin: 0; font-size: 15px; font-weight: 600; }
+.spec dd { margin: 0; font-size: 15px; line-height: 1.75; color: var(--ink-2); }
+.glass { margin: 26px 0 0; }
+.glass .frame { overflow: hidden; border-radius: var(--radius-s); outline: 1px solid var(--line); box-shadow: var(--shadow); }
+.glass img { width: 100%; }
+.glass figcaption { margin-top: 10px; font-size: 13.5px; line-height: 1.65; color: var(--ink-3); }
+
+/* 设置 */
+/* 设置窗口：仿 macOS 的分段标签，截图通栏显示才看得清 */
+.tabs {
+  display: flex; gap: 4px; width: max-content; max-width: 100%; overflow-x: auto;
+  padding: 6px; margin: 0 0 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2);
+}
+.tab {
+  min-height: 40px; padding: 0 18px; border: 0; border-radius: 9px; background: transparent;
+  font: 500 15px/1 var(--font); color: var(--ink-2); cursor: pointer; white-space: nowrap;
+  transition: background-color .15s ease, color .15s ease;
+}
+.tab:hover { color: var(--ink); }
+.tab[aria-selected="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+.tabpanel { display: none; }
+.tabpanel.is-active { display: block; animation: fade .18s ease-out; }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+.tabpanel picture { display: block; overflow-x: auto; border-radius: 12px; }
+.tabpanel img { width: 100%; border-radius: 12px; outline: 1px solid var(--line); box-shadow: var(--shadow); }
+.tabpanel figcaption { margin-top: 12px; font-size: 14px; line-height: 1.65; color: var(--ink-3); }
+
+/* 安分 */
+.promises { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px 48px; margin: 0; padding: 0; list-style: none; }
+.promises li { border-top: 2px solid var(--ink); padding-top: 14px; }
+.promises h3 { margin: 0 0 6px; font-size: 18px; font-weight: 600; line-height: 1.6; }
+.promises p { margin: 0; font-size: 15px; line-height: 1.8; color: var(--ink-2); }
+
+/* 下载 */
+.download { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(24px, 5vw, 56px); align-items: start; }
+.dl-card { background: var(--accent-soft); border-radius: 20px; padding: 28px; }
+.dl-top { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.dl-top img { width: 56px; height: 56px; }
+.dl-top h3 { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.4; }
+.dl-top small { display: block; font-size: 14px; line-height: 1.6; font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.dl-card .btn { width: 100%; margin: 8px 0 16px; }
+.dl-note { margin: 0 0 14px; font-size: 14px; line-height: 1.7; color: var(--ink-2); }
+.dl-note.warn { padding: 10px 12px; border-radius: 10px; background: var(--surface); }
+.hash { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; font-size: 13px; }
+.hash span { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.hash code { font: 13px/1.6 var(--mono); color: var(--ink-2); word-break: break-all; user-select: all; }
+.copy {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
+  font: 500 13px/1 var(--font); cursor: pointer; white-space: nowrap; transition: background-color .15s ease;
+}
+.copy:hover { background: var(--surface-2); }
+.copy svg { width: 15px; height: 15px; }
+.steps { margin: 0; padding-left: 1.35em; font-size: 15.5px; line-height: 1.8; color: var(--ink-2); }
+.steps li { margin-bottom: 12px; padding-left: 4px; }
+.steps li::marker { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.steps b { font-weight: 600; color: var(--ink); }
+.h3 { margin: 0 0 14px; font-size: 20px; font-weight: 600; line-height: 1.5; }
+
+/* 问答 */
+.faq { max-width: 760px; }
+.faq details { border-top: 1px solid var(--line); }
+.faq details:last-child { border-bottom: 1px solid var(--line); }
+.faq summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-height: 60px; padding: 14px 4px 14px 0; cursor: pointer; list-style: none;
+  font-size: 17px; font-weight: 600; line-height: 1.6;
+}
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after {
+  content: ""; flex: none; width: 10px; height: 10px; margin-right: 6px;
+  border-right: 2px solid var(--ink-3); border-bottom: 2px solid var(--ink-3);
+  transform: rotate(45deg); transition: transform .15s ease;
+}
+.faq details[open] summary::after { transform: rotate(225deg); }
+.faq summary h3 { margin: 0; font: inherit; }
+.faq summary:focus-visible { outline-offset: 0; }
+.faq details p { margin: 0 4px 20px 0; max-width: 40em; font-size: 15.5px; line-height: 1.8; color: var(--ink-2); }
+
+/* 页脚 */
+.site-foot { margin-top: 40px; padding: 36px 0 96px; border-top: 1px solid var(--line); }
+.foot-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; font-size: 14px; color: var(--ink-3); }
+.foot-row .brand { font-size: 16px; min-height: 32px; color: var(--ink-2); }
+.foot-row .brand img { width: 22px; height: 22px; }
+.foot-links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-left: auto; }
+.foot-links a { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; color: var(--ink-2); text-decoration: none; }
+.foot-links a:hover { color: var(--ink); text-decoration: underline; }
+.foot-links svg { width: 14px; height: 14px; }
+
+@media (max-width: 960px) {
+  .hero-grid, .split, .look, .download { grid-template-columns: minmax(0, 1fr); }
+  .hero-grid { gap: 12px; }
+  .hero { padding-bottom: 56px; }
+  .hero-desk { order: 2; width: 100%; max-width: 560px; margin: 8px auto 0; }
+  .look > figure { position: static; order: -1; }
+  .snaps { gap: 16px; }
+  .care { grid-template-columns: minmax(0, 1fr); }
+  .care-desk-wrap { max-width: 400px; }
+}
+@media (max-width: 640px) {
+  .section { padding: 52px 0; }
+  .sec-head { margin-bottom: 26px; }
+  .snaps {
+    grid-template-columns: none;
+    grid-auto-flow: column; grid-auto-columns: minmax(240px, 78%);
+    overflow-x: auto; scroll-snap-type: x mandatory; margin-inline: calc(-1 * clamp(18px, 4vw, 28px));
+    padding: 4px clamp(18px, 4vw, 28px) 12px; scrollbar-width: none;
+  }
+  .snaps::-webkit-scrollbar { display: none; }
+  .snaps > li { scroll-snap-align: center; }
+  .promises { grid-template-columns: minmax(0, 1fr); }
+  .tab { padding: 0 13px; }
+  .swatches { gap: 8px 4px; }
+  .tabpanel img { width: 160%; }
+  .tabpanel figcaption::before { content: "左右滑动截图可以看全。"; display: block; color: var(--ink-2); }
+  .swatch { min-width: 48px; padding: 4px; }
+  .hero-actions { flex-direction: column; align-items: stretch; }
+  .facts { gap: 0 20px; }
+  .file { width: 18%; padding-inline: 1%; }      /* 窄屏上卡片小，给文件名留出位置 */
+  .dl-card { padding: 22px; }
+  .hash { grid-template-columns: 1fr auto; }
+  .hash span { grid-column: 1 / -1; }
+  .care-btns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .job { padding-right: 4px; }
+  .foot-links { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到正文</a>
+
+<header class="site-head" id="site-head">
+  <div class="wrap head-row">
+    <a class="brand" href="#top"><img src="assets/icon-128.png" alt="" width="30" height="30">Gulpy</a>
+    <nav aria-label="页面导航">
+      <a href="#能做什么">它能做什么</a>
+      <a href="#外观">外观</a>
+      <a href="#设置">设置</a>
+      <a href="#问答">问答</a>
+      <a href="https://github.com/Huang-Yangkai/gulpy" title="源码在 GitHub（新窗口打开）">GitHub
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+      </a>
+    </nav>
+    <a class="btn btn-primary btn-sm" href="#下载">下载</a>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" id="top" aria-labelledby="h-hero">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow"><span class="num">0.2.0</span>Mac 桌面宠物</p>
+        <h1 id="h-hero">一只住在 Mac <span class="nb">桌面上</span>、会吃<span class="nb">文件</span>的果冻<span class="nb">史莱姆</span></h1>
+        <p class="lede">把文件拖到 Gulpy 嘴边，它「啊呜」一口吃下去，再按你定的规矩办：进废纸篓、送到文件夹、认出图片里的字，或者打包。</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="Gulpy-0.2.0.dmg" download>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>
+            下载 Gulpy 0.2.0
+          </a>
+          <a class="btn btn-ghost" href="#打开">第一次打开怎么办</a>
+        </div>
+        <ul class="facts">
+          <li>macOS 14 或更新</li>
+          <li>Apple 芯片和 Intel 通用</li>
+          <li>安装包 3.8 MB</li>
+          <li>不联网</li>
+        </ul>
+      </div>
+      <div class="hero-desk">
+        <div class="desk hero-stage" id="desk">
+          <img class="pet" id="pet" src="assets/anim/h-idle-poster.webp" width="600" height="480" alt="一只薄荷绿色的果冻史莱姆站在桌面上，笑着看向前方">
+          <p class="bubble" id="pet-bubble" hidden></p>
+          <button type="button" class="pet-hit" id="pet-hit" aria-label="摸一摸史莱姆；用鼠标按住拖动可以把它拎起来"></button>
+          <ul class="files" id="files" aria-label="桌上的文件，拖到它嘴边或者点一下">
+            <li><button type="button" class="file" data-name="周报.txt" style="--x:4%;--y:62%" aria-label="喂它「周报.txt」">
+              <i aria-hidden="true"><svg viewBox="0 0 24 30" fill="none"><rect x="4" y="5" width="9" height="3.4" rx="1" fill="#e2574c"/><path d="M4.6 12.5h14.8M4.6 16.5h14.8M4.6 20.5h14.8M4.6 24.5h8" stroke="#8593a0" stroke-width="2.2" stroke-linecap="round"/></svg></i>
+              <span>周报.txt</span>
+            </button></li>
+            <li><button type="button" class="file" data-name="合同.pdf" style="--x:80.5%;--y:62%" aria-label="喂它「合同.pdf」">
+              <i aria-hidden="true"><svg viewBox="0 0 24 30" fill="none"><rect x="3.4" y="9.4" width="17.2" height="11.2" rx="2.6" fill="#e2574c"/><path d="M7.3 17.4v-5h1.9a1.6 1.6 0 0 1 0 3.2H7.3M12.2 12.4v5h2.4M16.5 12.4h2.1M17.55 12.4v5" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></i>
+              <span>合同.pdf</span>
+            </button></li>
+            <li><button type="button" class="file" data-name="截图.png" style="--x:81%;--y:6%" aria-label="喂它「截图.png」">
+              <i aria-hidden="true"><svg viewBox="0 0 24 30" fill="none"><rect x="3.4" y="7.4" width="17.2" height="15.2" rx="2" fill="#bfe0f7"/><circle cx="15.6" cy="11.8" r="1.9" fill="#ffd36b"/><path d="M3.4 19.6 8.6 14.6l4.3 4.1 3.3-3.1 4.4 4.2v.8a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2z" fill="#6cc79a"/></svg></i>
+              <span>截图.png</span>
+            </button></li>
+          </ul>
+        </div>
+        <p class="stage-hint">
+          <span class="fine">拖文件喂它；按住它拖一拖，能拎起来。</span>
+          <span class="coarse">点一个文件喂它，再点一点它。</span>
+          <button type="button" class="motion" id="motion-toggle" aria-pressed="false">
+            <svg class="i-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6v12M15 6v12"/></svg>
+            <svg class="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5.5v13l10-6.5z"/></svg>
+            <span id="motion-label">暂停动效</span>
+          </button>
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="能做什么" aria-labelledby="h-jobs">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">01</span>它能做什么</p>
+        <h2 id="h-jobs">文件拖到嘴边，剩下的交给它</h2>
+        <p>一次最多吃 3 个。吃下去之后怎么办，在设置的「吃文件」里选一个：</p>
+      </header>
+      <div class="split">
+        <figure class="reveal" id="job-fig">
+          <div class="desk tile-shot" id="job-desk" data-shot="f-eat3" role="group" aria-label="吃文件的去向演示">
+            <img class="clip" id="job-img" src="assets/anim/f-eat3-poster.webp" width="360" height="315" alt="史莱姆肚子里透出三个文件的缩略图，开心地眯着眼" loading="lazy" decoding="async">
+            <p class="bubble" id="job-bubble">啊呜！一口气吃了 3 个～</p>
+            <button type="button" class="again" aria-label="再放一次这段演示">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+            </button>
+          </div>
+          <figcaption class="tile-cap" id="job-cap" aria-live="polite">刚一口气吃下 3 个文件，都装在肚子里。</figcaption>
+        </figure>
+        <ul class="jobs">
+          <li class="job reveal" data-job="trash">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+            <div><h3><button type="button" aria-pressed="false" aria-controls="job-desk">删除</button></h3><p>消化完就进废纸篓。没消化完的由它保管，吐出来会放回原处，关掉应用也不会丢。</p><span class="said">嗝～「周报.txt」消化完了，在废纸篓里</span></div>
+          </li>
+          <li class="job reveal" data-job="send">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <div><h3><button type="button" aria-pressed="false" aria-controls="job-desk">送到文件夹</button></h3><p>先选好一个文件夹。把文件拖到它嘴边，马上就送到，一次多少个都行。</p><span class="said">嗖！3 个都送到「归档」啦～</span></div>
+          </li>
+          <li class="job reveal" data-job="read">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 16l2.6-5.4L12.2 16M7.9 14.1h3.4M15.5 10h3M15.5 14h3"/></svg>
+            <div><h3><button type="button" aria-pressed="false" aria-controls="job-desk">认字</button></h3><p>喂它截图或照片，它认出里面的字并帮你复制好，粘贴就能用。图片不动，也不会上传。</p><span class="said">认出 128 个字，已经帮你复制好啦～</span></div>
+          </li>
+          <li class="job reveal" data-job="pack">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M3 11h18M8 7V4h8v3"/></svg>
+            <div><h3><button type="button" aria-pressed="false" aria-controls="job-desk">打包</button></h3><p>喂它几个文件，它就在旁边放一个压缩包；喂它压缩包，就帮你解开。原来的文件不动。</p><span class="said">呸！打包成「归档.zip」，放在原来的地方啦～</span></div>
+          </li>
+          <li class="job reveal" data-job="hold">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 12V6.5a1.5 1.5 0 0 1 3 0V11M10 11V5a1.5 1.5 0 0 1 3 0v6M13 11V6a1.5 1.5 0 0 1 3 0v7"/><path d="M16 11.5c1.5-1 3.5-.5 3.5 1.2 0 2.6-2.2 8.3-7 8.3h-1.2c-2 0-3.2-.8-4.3-2.4L4.3 15c-.8-1.2.8-2.8 2.2-1.8L7 13.5"/></svg>
+            <div><h3><button type="button" aria-pressed="false" aria-controls="job-desk">先拿着</button></h3><p>把文件交给它拿着，到了要用的地方，从它肚子里拖出来就行。最多拿 3 份，拖出来之前文件一直留在原处。</p><span class="said">拿好啦，要用时从我肚子里拖出来～</span></div>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="新下载" aria-labelledby="h-ask">
+    <div class="wrap split">
+      <figure class="reveal">
+        <div class="desk tile-shot">
+          <img class="still" src="assets/pet-ask.webp" alt="史莱姆肚子里叼着文件，头顶的提问条写着「下好了 2 个文件，怎么办？」，下面列着 照片.png、合同.txt，和「留着」「归档」「删除」三个按钮" width="251" height="266" loading="lazy">
+        </div>
+        <figcaption class="tile-cap">它头顶上的提问条：留着、归档，还是删除。</figcaption>
+      </figure>
+      <div class="reveal">
+        <p class="eyebrow"><span class="num">02</span>来了新下载就问我</p>
+        <h2 id="h-ask">下好了文件，它先来问你</h2>
+        <p>在设置里打开「来了新下载就问我」，它就替你盯着「下载」文件夹。每下好一批，就叼着探头问一句：留着、归档，还是删除。你不点，文件就原样留着。</p>
+        <p>这个开关默认是关着的。打开后需要允许它访问「下载」文件夹。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="感知" aria-labelledby="h-sense">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">03</span>感觉得到电脑</p>
+        <h2 id="h-sense">它感觉得到这台 Mac</h2>
+        <p>打开「感觉得到电脑」，它的样子会跟着 Mac 的状态变：</p>
+      </header>
+      <ul class="snaps stagger">
+        <li class="snap reveal">
+          <div class="desk tile-shot" data-shot="s-low" role="group" aria-label="快没电时的样子">
+            <img class="clip" src="assets/anim/s-low-poster.webp" width="360" height="315" alt="耷拉着眼皮、没有力气的史莱姆" loading="lazy" decoding="async">
+            <p class="bubble">没力气了……只剩 18% 的电</p>
+            <button type="button" class="again" aria-label="再放一次这段演示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
+          </div>
+          <h3>快没电会蔫</h3>
+        </li>
+        <li class="snap reveal">
+          <div class="desk tile-shot" data-shot="s-busy" role="group" aria-label="电脑很忙时的样子">
+            <img class="clip" src="assets/anim/s-busy-poster.webp" width="360" height="315" alt="额头上挂着一滴汗的史莱姆" loading="lazy" decoding="async">
+            <p class="bubble">好热……电脑在忙什么呀</p>
+            <button type="button" class="again" aria-label="再放一次这段演示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
+          </div>
+          <h3>电脑一直很忙会冒汗</h3>
+        </li>
+        <li class="snap reveal">
+          <div class="desk tile-shot" data-shot="s-full" role="group" aria-label="磁盘快满时的样子">
+            <img class="clip" src="assets/anim/s-full-poster.webp" width="360" height="315" alt="撑得圆滚滚的史莱姆" loading="lazy" decoding="async">
+            <p class="bubble">好撑……磁盘只剩 12 GB 了</p>
+            <button type="button" class="again" aria-label="再放一次这段演示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
+          </div>
+          <h3>磁盘快满会撑得圆滚滚</h3>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" id="作息" aria-labelledby="h-care">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">04</span>作息和照顾</p>
+        <h2 id="h-care">跟着你的作息，也需要你照顾</h2>
+        <p>它不是一张会动的贴纸：会饿、会困、要人陪。关掉「需要照顾」，它就只是安安静静陪着你。</p>
+      </header>
+      <ul class="snaps stagger">
+        <li class="snap reveal">
+          <div class="desk tile-shot" data-shot="c-love" role="group" aria-label="被摸一摸时的样子">
+            <img class="clip" src="assets/anim/c-love-poster.webp" width="360" height="315" alt="眯着眼笑的史莱姆，身边飘着几颗爱心" loading="lazy" decoding="async">
+            <button type="button" class="again" aria-label="再放一次这段演示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
+          </div>
+          <h3>摸一摸，它会开心</h3>
+          <p>用指针在它身上滑一滑，它会眯起眼睛冒爱心。</p>
+        </li>
+        <li class="snap reveal">
+          <div class="desk tile-shot" data-shot="c-dozeyawn" role="group" aria-label="打哈欠打盹的样子">
+            <img class="clip" src="assets/anim/c-dozeyawn-poster.webp" width="360" height="315" alt="打着哈欠、渐渐闭眼打盹的史莱姆" loading="lazy" decoding="async">
+            <button type="button" class="again" aria-label="再放一次这段演示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
+          </div>
+          <h3>深夜没人理就打盹</h3>
+          <p>打开「跟着作息」：傍晚它会打哈欠、少走动；深夜打盹时，碰一下就醒。</p>
+        </li>
+        <li class="snap reveal">
+          <div class="desk tile-shot">
+            <img class="still" src="assets/pet-hat.webp" alt="戴着一顶圣诞小红帽的史莱姆" width="216" height="216" loading="lazy">
+          </div>
+          <h3>圣诞节戴上小红帽</h3>
+          <p>打开「过节打扮」，圣诞节前后它会自己戴上小红帽。</p>
+        </li>
+      </ul>
+      <div class="care reveal" id="照顾它">
+        <figure class="care-desk-wrap">
+          <div class="desk tile-shot" id="care-desk" role="group" aria-label="照顾它的演示">
+            <img class="clip" id="care-img" src="assets/anim/c-feed-poster.webp" width="360" height="315" alt="史莱姆" loading="lazy" decoding="async">
+            <p class="bubble" id="care-bubble" hidden></p>
+          </div>
+        </figure>
+        <div>
+          <h3>照顾它：喂食、玩耍、哄睡、护理</h3>
+          <p>设置里的「养成」有这四个按钮。点一下，看看它怎么回应：</p>
+          <div class="care-btns" role="group" aria-label="照顾它的四种办法">
+            <button type="button" class="care-btn" aria-pressed="false" data-clip="c-feed" data-say="好好吃，谢谢你！|吃饱啦，好满足～|又是一顿美餐！">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8c-3.6-1.6-7 .8-7 4.6 0 3.6 2.6 7.4 5 7.4 1 0 1.3-.5 2-.5s1 .5 2 .5c2.4 0 5-3.8 5-7.4 0-3.8-3.4-6.2-7-4.6z"/><path d="M12 8c0-2.2 1-3.6 3-4"/></svg>
+              喂食
+            </button>
+            <button type="button" class="care-btn" aria-pressed="false" data-clip="c-play" data-say="太好玩了，再来一次！|咯咯咯，好开心～|还没玩够呢！">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5c-3 2.6-3 14.4 0 17M5 7.5c3.6 1.6 10.4 1.6 14 0"/></svg>
+              玩耍
+            </button>
+            <button type="button" class="care-btn" aria-pressed="false" data-clip="c-dozeyawn" data-say="晚安，呼……|困困的，我去睡了～">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7z"/></svg>
+              哄睡
+            </button>
+            <button type="button" class="care-btn" aria-pressed="false" data-clip="c-groom" data-say="擦得亮晶晶～|舒服，谢谢你！">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3.5 12.6 8l4.4 1.6-4.4 1.6L11 15.7 9.4 11.2 5 9.6l4.4-1.6z"/><path d="M17.5 14.5 18.3 17l2.2.8-2.2.8-.8 2.4-.8-2.4-2.2-.8 2.2-.8z"/></svg>
+              护理
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="外观" aria-labelledby="h-look">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">05</span>外观</p>
+        <h2 id="h-look">颜色、大小、透明度，都随你调</h2>
+        <p>点一个颜色，看看它换装后的样子。每一张都是真实画面，不是示意图。</p>
+      </header>
+      <div class="look">
+        <figure class="reveal">
+          <div class="desk look-stage" id="look-desk">
+            <img class="clip" id="look-clip" src="assets/anim/h-idle-poster.webp" width="600" height="480" alt="薄荷绿色的果冻史莱姆站在桌面上，笑着看向前方" loading="lazy" decoding="async">
+            <img class="still" id="look-preview" src="assets/pet-idle.webp" alt="薄荷绿色的果冻史莱姆站在桌面上，笑着看向前方" width="216" height="170" hidden>
+          </div>
+          <figcaption class="tile-cap" id="look-caption" aria-live="polite">原色：薄荷绿。</figcaption>
+        </figure>
+        <div class="reveal">
+          <h3 class="label first" id="lbl-colour">颜色</h3>
+          <div class="swatches" role="radiogroup" aria-labelledby="lbl-colour">
+            <label class="swatch" style="--c:#7ce6bb"><input type="radio" name="colour" value="assets/pet-idle.webp" alt="薄荷绿色的果冻史莱姆站在桌面上，笑着看向前方" cap="原色：薄荷绿。" checked><i aria-hidden="true"></i><span>原色</span></label>
+            <label class="swatch" style="--c:#7cc4f5"><input type="radio" name="colour" value="assets/pet-sky.webp" alt="天蓝色的果冻史莱姆站在桌面上，笑着看向前方" cap="换成了天蓝色。"><i aria-hidden="true"></i><span>天蓝</span></label>
+            <label class="swatch" style="--c:#b49cf2"><input type="radio" name="colour" value="assets/pet-grape.webp" alt="淡紫色的果冻史莱姆站在桌面上，笑着看向前方" cap="换成了葡萄紫。"><i aria-hidden="true"></i><span>葡萄</span></label>
+            <label class="swatch" style="--c:#ffa98f"><input type="radio" name="colour" value="assets/pet-peach.webp" alt="橙粉色的果冻史莱姆站在桌面上，笑着看向前方" cap="换成了蜜桃色。"><i aria-hidden="true"></i><span>蜜桃</span></label>
+            <label class="swatch" style="--c:#ff94b4"><input type="radio" name="colour" value="assets/pet-berry.webp" alt="粉红色的果冻史莱姆站在桌面上，笑着看向前方" cap="换成了草莓粉。"><i aria-hidden="true"></i><span>草莓</span></label>
+            <label class="swatch" style="--c:#f7db6a"><input type="radio" name="colour" value="assets/pet-lemon.webp" alt="金黄色的果冻史莱姆站在桌面上，笑着看向前方" cap="换成了柠檬黄。"><i aria-hidden="true"></i><span>柠檬</span></label>
+          </div>
+          <dl class="spec">
+            <div><dt>大小</dt><dd>小、中、大、特大，也可以用滑杆细调，或者直接在它身上双指捏合。</dd></div>
+            <div><dt>不透明度</dt><dd>从 20% 到完全不透明。调成一枚淡淡的桌面摆件也行。</dd></div>
+            <div><dt>玻璃质感</dt><dd>打开之后，它像放大镜一样折射身后的画面。需要 Mac 的显卡支持，设置里没看到这一项就说明这台机器画不了。</dd></div>
+            <div><dt>再来一只</dt><dd>设置窗口顶部有「再来一只」。桌面上可以同时住好几只，它们会互相串门、互相碰撞。</dd></div>
+          </dl>
+          <figure class="glass">
+            <div class="frame"><img src="assets/glass.webp" alt="一只透明的玻璃史莱姆，身后的网格和红色圆点透过它的身体被折弯、放大" width="315" height="210" loading="lazy"></div>
+            <figcaption>玻璃质感：用测试图案演示的折射效果，身后的网格和圆点透过它的身体被折弯了。</figcaption>
+          </figure>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="设置" aria-labelledby="h-settings">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">06</span>设置</p>
+        <h2 id="h-settings">所有的规矩，都在这一个窗口里</h2>
+        <p>右键点它，或者点菜单栏里的小图标，就能打开设置。它没有 Dock 图标。下面是设置窗口的五个页面，点标签切换：</p>
+      </header>
+      <div class="reveal">
+      <div class="tabs" id="settings-tabs" role="tablist" aria-label="设置窗口的页面">
+        <button class="tab" type="button" role="tab" id="tab-0" aria-selected="true" aria-controls="panel-0">外观</button>
+        <button class="tab" type="button" role="tab" id="tab-1" aria-selected="false" aria-controls="panel-1" tabindex="-1">行为</button>
+        <button class="tab" type="button" role="tab" id="tab-2" aria-selected="false" aria-controls="panel-2" tabindex="-1">吃文件</button>
+        <button class="tab" type="button" role="tab" id="tab-3" aria-selected="false" aria-controls="panel-3" tabindex="-1">养成</button>
+        <button class="tab" type="button" role="tab" id="tab-4" aria-selected="false" aria-controls="panel-4" tabindex="-1">通用</button>
+      </div>
+      <figure class="tabpanel is-active" role="tabpanel" id="panel-0" aria-labelledby="tab-0" tabindex="0">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/settings-0-dark.webp">
+          <img src="assets/settings-0-light.webp" alt="Gulpy 设置窗口的「外观」页" width="700" height="538" loading="lazy">
+        </picture>
+        <figcaption>「外观」：收进桌面、换形象、大小、颜色、不透明度和玻璃质感。</figcaption>
+      </figure>
+      <figure class="tabpanel" role="tabpanel" id="panel-1" aria-labelledby="tab-1" tabindex="0" hidden>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/settings-1-dark.webp">
+          <img src="assets/settings-1-light.webp" alt="Gulpy 设置窗口的「行为」页" width="700" height="770" loading="lazy">
+        </picture>
+        <figcaption>「行为」：走动、爬窗口、互相串门、地面、作息、感知和过节打扮。</figcaption>
+      </figure>
+      <figure class="tabpanel" role="tabpanel" id="panel-2" aria-labelledby="tab-2" tabindex="0" hidden>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/settings-2-dark.webp">
+          <img src="assets/settings-2-light.webp" alt="Gulpy 设置窗口的「吃文件」页" width="700" height="690" loading="lazy">
+        </picture>
+        <figcaption>「吃文件」：喂它的文件去哪儿、消化要多久、肚子里装着什么，还有新下载和它记着的文字。</figcaption>
+      </figure>
+      <figure class="tabpanel" role="tabpanel" id="panel-3" aria-labelledby="tab-3" tabindex="0" hidden>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/settings-3-dark.webp">
+          <img src="assets/settings-3-light.webp" alt="Gulpy 设置窗口的「养成」页" width="700" height="560" loading="lazy">
+        </picture>
+        <figcaption>「养成」：饱腹、精力、心情和健康，喂食、玩耍、哄睡、护理四个按钮，还有性格。</figcaption>
+      </figure>
+      <figure class="tabpanel" role="tabpanel" id="panel-4" aria-labelledby="tab-4" tabindex="0" hidden>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/settings-4-dark.webp">
+          <img src="assets/settings-4-light.webp" alt="Gulpy 设置窗口的「通用」页" width="700" height="538" loading="lazy">
+        </picture>
+        <figcaption>「通用」：登录时自动启动、始终显示在最前面、气泡和音效，版本号在最后。</figcaption>
+      </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="隐私" aria-labelledby="h-privacy">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">07</span>安分</p>
+        <h2 id="h-privacy">不联网，也知道分寸</h2>
+        <p>它是一个只住在你这台 Mac 上的小东西。文件、截图和它认出来的字，都不离开这台电脑。</p>
+      </header>
+      <ul class="promises stagger">
+        <li class="reveal">
+          <h3>不联网</h3>
+          <p>应用里没有任何联网代码。认字是在本机完成的，图片不需要也不会上传。</p>
+        </li>
+        <li class="reveal">
+          <h3>删除就是进废纸篓</h3>
+          <p>被它「删除」的文件消化完才进废纸篓。没消化完的由它保管，随时能吐回原处，关掉应用也不会丢。</p>
+        </li>
+        <li class="reveal">
+          <h3>重要的东西它不吃</h3>
+          <p>个人文件夹、整个磁盘、系统的一部分和 Gulpy 自己，拖过去它会说：「这个太重要了，我不敢吃！」</p>
+        </li>
+        <li class="reveal">
+          <h3>权限用到才要</h3>
+          <p>只有打开「来了新下载就问我」，才需要访问「下载」文件夹。玻璃质感一般不用任何权限；系统不支持直接折射，或者你打开了「用屏幕录制来画」，才需要「屏幕录制」权限，画面只用来画宠物，不会保存或上传。</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" id="下载" aria-labelledby="h-download">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">08</span>下载</p>
+        <h2 id="h-download">一只 3.8 MB 的史莱姆</h2>
+      </header>
+      <div class="download reveal">
+        <div class="dl-card">
+          <div class="dl-top">
+            <img src="assets/icon-256.png" alt="" width="56" height="56">
+            <h3>Gulpy 0.2.0<small>Gulpy-0.2.0.dmg · 3.8 MB · macOS 14 或更新 · Apple 芯片和 Intel 通用</small></h3>
+          </div>
+          <a class="btn btn-primary" href="Gulpy-0.2.0.dmg" download>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>
+            下载 Gulpy 0.2.0
+          </a>
+          <p id="not-mac" class="dl-note warn" hidden>你现在用的不是 Mac。Gulpy 只能在 Mac 上运行，请在 Mac 上打开这个页面下载。</p>
+          <p class="dl-note">它没有经过苹果公证，第一次打开要多点两步，见右边的说明。</p>
+          <div class="hash">
+            <span>SHA-256</span>
+            <code id="sha">2549c8f1456bd27e9b32d7d989d8c955bcf249b3139748378d61de4016d74f9a</code>
+            <button type="button" class="copy" id="copy-sha">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+              <span id="copy-label">复制</span>
+            </button>
+          </div>
+          <span id="copy-status" role="status" class="visually-hidden"></span>
+        </div>
+        <div id="打开">
+          <h3 class="h3">第一次打开</h3>
+          <ol class="steps">
+            <li>打开下载好的 Gulpy-0.2.0.dmg，把 Gulpy 拖到旁边的「应用程序」文件夹里。</li>
+            <li>在「应用程序」里双击 Gulpy。看到提示后点<b>「完成」</b>，不要点「移到废纸篓」。</li>
+            <li>打开<b>系统设置 → 隐私与安全性</b>，往下翻，在提到 Gulpy 的那一行点<b>「仍要打开」</b>，再确认一次。</li>
+            <li>桌面上就多了一只史莱姆。它没有 Dock 图标：要改设置或者退出，<b>右键点它</b>，或者点菜单栏里的小图标。</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="问答" aria-labelledby="h-faq">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <p class="eyebrow"><span class="num">09</span>问答</p>
+        <h2 id="h-faq">几个常被问到的事</h2>
+      </header>
+      <div class="faq reveal">
+        <details>
+          <summary><h3>被它吃掉的文件还能找回来吗？</h3></summary>
+          <p>能。选「删除」时，文件消化完才进废纸篓，在那之前随时能吐回原处，进了废纸篓也还能放回来。「送到文件夹」「打包」「先拿着」都不动原文件，「认字」也不会改图片。</p>
+        </details>
+        <details>
+          <summary><h3>它会上传我的文件吗？</h3></summary>
+          <p>不会。Gulpy 没有任何联网代码，文件和它认出来的文字只留在这台 Mac 上。唯一可能用到的「屏幕录制」权限只为了画玻璃质感，画面不会保存或上传。</p>
+        </details>
+        <details>
+          <summary><h3>怎么让它别乱跑？</h3></summary>
+          <p>打开设置里的「行为」，关掉「在附近走动」，它就一直待在原地。打开「固定地面」，它被拎到哪里都会落回地面；关掉的话，放到哪儿就站在哪儿。</p>
+        </details>
+        <details>
+          <summary><h3>怎么退出 Gulpy？</h3></summary>
+          <p>它没有 Dock 图标。右键点它，或者点菜单栏里的小图标，选「退出」。</p>
+        </details>
+        <details>
+          <summary><h3>怎么再来一只？</h3></summary>
+          <p>打开设置，点顶部的「再来一只」。每只都有自己的名字、颜色和文件去向，它们会互相串门、互相碰撞。不想要了，在设置里「送走」它，肚子里的文件会先放回原处。</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap foot-row">
+    <a class="brand" href="#top"><img src="assets/icon-128.png" alt="" width="22" height="22">Gulpy</a>
+    <span>0.2.0 · 一只不联网的 Mac 桌面果冻史莱姆</span>
+    <div class="foot-links">
+      <a href="https://github.com/Huang-Yangkai/gulpy">源码在 GitHub
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+      </a>
+      <a href="https://github.com/Huang-Yangkai/gulpy/blob/main/LICENSE">MIT 许可</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* 每一段动图有多长（毫秒）。会一直循环的那几段在 LOOPS 里 */
+  var DIR = 'assets/anim/';
+  var LENGTH = {
+    'h-enter': 2550, 'h-eat1': 2814, 'h-eat2': 2948, 'h-eat3': 3350, 'h-burp3': 1568,
+    'h-land': 1218, 'h-dizzy': 2412, 'h-idle': 4556, 'h-open1': 1005, 'h-open2': 737, 'h-open3': 737,
+    'h-full1': 1494, 'h-full2': 1411, 'h-full3': 1411, 'h-hang': 1541,
+    'f-eat3': 5427, 'j-trash': 1792, 'j-send': 1943, 'j-read': 3350, 'j-pack': 3618, 'j-hold': 3417,
+    's-low': 2822, 's-busy': 2345, 's-full': 2822,
+    'c-love': 4087, 'c-dozeyawn': 6298, 'c-feed': 3283, 'c-play': 2747, 'c-groom': 3082
+  };
+  var LOOPS = { 'h-idle': 1, 'h-open1': 1, 'h-open2': 1, 'h-open3': 1, 'h-full1': 1, 'h-full2': 1, 'h-full3': 1, 'h-hang': 1 };
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var coarse = window.matchMedia('(pointer: coarse)');
+  var motionOff = reduce.matches;        // 动效关着：每张画面停在一帧上，其余照常
+  var pool = {};
+  function clip(name) { return DIR + name + '.webp'; }
+  function poster(name) { return DIR + name + '-poster.webp'; }
+  function preload(name) { if (!pool[name]) { pool[name] = new Image(); pool[name].src = clip(name); } }
+  function pop(el) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+  function pick(list, n) { return list[n % list.length]; }
+
+  /* 在一张 <img> 上放一段。同一段再放一次时，先回到静态帧，下一帧再从头播 */
+  function play(img, name) {
+    if (motionOff) { img.dataset.on = ''; img.src = poster(name); return; }
+    if (img.dataset.on === name) {
+      img.src = poster(name);
+      requestAnimationFrame(function () { requestAnimationFrame(function () {
+        if (!motionOff) img.src = clip(name);
+      }); });
+      return;
+    }
+    img.dataset.on = name; img.src = clip(name);
+  }
+
+  /* 哪一段没取到（网络抖了一下）：先退回它的静态帧，不留一个破图标；下一次触发时再试 */
+  function stillOnError(img) {
+    img.addEventListener('error', function () {
+      var name = img.dataset.on; if (!name) return;
+      img.dataset.on = ''; img.src = poster(name);
+    });
+  }
+  stillOnError(document.getElementById('pet'));
+  [].forEach.call(document.querySelectorAll('.desk img.clip'), stillOnError);
+
+  /* ---------- 首屏：它会吃、会被拎起来、会被打嗝 ---------- */
+  var desk = document.getElementById('desk');
+  var pet = document.getElementById('pet');
+  var hit = document.getElementById('pet-hit');
+  var bubble = document.getElementById('pet-bubble');
+  var list = document.getElementById('files');
+  var files = [].map.call(document.querySelectorAll('.file'), function (el) {
+    return { el: el, name: el.dataset.name, x: 0, y: 0 };      // x、y：被拖开了多远
+  });
+  var k = 0;                 // 肚子里有几个
+  var busy = false;          // 正在吃或者正在消化
+  var hung = false;          // 正被拎着
+  var seq = 0;               // 换了一段画面就加一，旧的那段等完了也不再往下走
+  var sayTimer = 0;
+  var said = {
+    petted: ['嘿嘿，好舒服～', '再摸摸嘛～', '喜欢被摸摸！'],
+    annoyed: ['别戳啦！', '哼，不理你了！', '戳戳戳，烦死啦～'],
+    dizzy: ['转得我头好晕……', '世界在转圈圈……', '别晃啦，晕晕的……']
+  };
+  var nPet = 0, nDizzy = 0, pokes = [];
+
+  function say(text) {
+    bubble.textContent = text; bubble.hidden = false; pop(bubble);
+    clearTimeout(sayTimer);
+    sayTimer = setTimeout(function () { bubble.hidden = true; }, 3400);
+  }
+  function rest() { show(k ? 'h-full' + k : 'h-idle'); }
+  function show(name) {      // 放一段首屏的画面；只播一次的那几段，播完了才兑现
+    var my = ++seq;
+    if (motionOff) {          // 动效关着：这一段停在最能说明问题的一帧上，节奏不变
+      pet.dataset.on = ''; pet.src = poster(name);
+      if (LOOPS[name]) return Promise.resolve(false);
+      return new Promise(function (done) { setTimeout(function () { done(my === seq); }, LENGTH[name]); });
+    }
+    preload(name);
+    if (pet.dataset.on !== name) { pet.dataset.on = name; pet.src = clip(name); }
+    if (LOOPS[name]) return Promise.resolve(false);
+    return new Promise(function (done) {
+      var wait = function () {
+        if (my !== seq) return done(false);
+        setTimeout(function () { done(my === seq); }, LENGTH[name]);
+      };
+      if (pet.decode) pet.decode().then(wait, wait); else wait();
+    });
+  }
+  function back(f) {            // 一张卡片回到原位，淡进来
+    f.x = f.y = 0;
+    var el = f.el, s = el.style;
+    el.classList.remove('is-eaten', 'is-gone', 'is-back');
+    ['--dx', '--dy', '--s'].forEach(function (p) { s.removeProperty(p); });
+    s.setProperty('--o', '0');
+    requestAnimationFrame(function () { s.removeProperty('--o'); });
+  }
+  function bringBack() { files.forEach(back); }
+  function feed(file) {
+    if (busy || hung) return;
+    busy = true;
+    list.classList.add('is-locked');
+    desk.classList.remove('is-aiming');
+    var el = file.el, n = k + 1;
+    say('啊呜！「' + file.name + '」好香～');
+    // 这张卡片飞进嘴里
+    el.style.setProperty('--dx', (desk.clientWidth * .5 - el.offsetLeft - el.offsetWidth / 2) + 'px');
+    el.style.setProperty('--dy', (desk.clientHeight * .66 - el.offsetTop - el.offsetHeight / 2) + 'px');
+    el.style.setProperty('--s', '.18'); el.style.setProperty('--o', '0');
+    el.classList.add('is-eaten');
+    show('h-eat' + n).then(function (ok) {
+      busy = false;
+      list.classList.remove('is-locked');
+      if (!ok) { back(file); rest(); return; }       // 这一口被打断了（比如动效被关掉）：不算吃过
+      k = n; el.classList.add('is-gone');
+      rest();
+      if (k === 3) setTimeout(function () { if (k === 3 && !busy && !hung) burp(); }, 4200);
+    });
+  }
+  function burp() {
+    busy = true;
+    say('嗝～「' + files[0].name + '」消化完了，在废纸篓里');
+    show('h-burp3').then(function () {
+      k = 0; busy = false;
+      bringBack();
+      rest();
+    });
+  }
+  function petIt() {
+    if (busy || hung) return;
+    var now = Date.now();
+    pokes = pokes.filter(function (t) { return now - t < 2600; });
+    pokes.push(now);
+    var annoyed = pokes.length >= 4;
+    say(pick(annoyed ? said.annoyed : said.petted, annoyed ? nDizzy++ : nPet++));
+    if (!motionOff) { pet.classList.remove('squash'); void pet.offsetWidth; pet.classList.add('squash'); }
+  }
+
+  /* 文件卡：按住拖动；拖到它身上它就张嘴；放下就吃。没拖动的那一下点按由 click 去喂 */
+  var drag = null, pointerFed = false;
+  function overSlime(cx, cy, w, h) { return cx > w * .12 && cx < w * .88 && cy > h * .24 && cy < h * .92; }
+  files.forEach(function (file) {
+    var el = file.el;
+    el.addEventListener('pointerdown', function (e) {
+      if (busy || hung || coarse.matches || e.button !== 0) return;
+      drag = { file: file, id: e.pointerId, x0: e.clientX, y0: e.clientY, bx: file.x, by: file.y,
+               hl: el.offsetLeft, ht: el.offsetTop, moved: false, over: false };   // bx、by：按下去时已经拖开了多远
+      el.classList.remove('is-back');
+      el.classList.add('is-dragging');
+      try { el.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (!drag || drag.file !== file || e.pointerId !== drag.id) return;
+      if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+      drag.moved = true;
+      var w = desk.clientWidth, h = desk.clientHeight, cw = el.offsetWidth, ch = el.offsetHeight;
+      var nx = drag.bx + e.clientX - drag.x0, ny = drag.by + e.clientY - drag.y0;
+      nx = Math.max(-cw * .4 - drag.hl, Math.min(nx, w - cw * .6 - drag.hl));
+      ny = Math.max(-ch * .4 - drag.ht, Math.min(ny, h - ch * .6 - drag.ht));
+      file.x = nx; file.y = ny;
+      el.style.setProperty('--dx', nx + 'px'); el.style.setProperty('--dy', ny + 'px');
+      var over = overSlime(drag.hl + nx + cw / 2, drag.ht + ny + ch / 2, w, h);
+      if (over !== drag.over) {
+        drag.over = over;
+        desk.classList.toggle('is-aiming', over);
+        if (over) show('h-open' + (k + 1)); else rest();
+      }
+    });
+    function end(e) {
+      if (!drag || drag.file !== file || e.pointerId !== drag.id) return;
+      var d = drag; drag = null;
+      el.classList.remove('is-dragging');
+      if (!d.moved) return;
+      pointerFed = true;
+      if (d.over) feed(file);
+      else {
+        desk.classList.remove('is-aiming');
+        file.x = file.y = 0;
+        el.classList.add('is-back'); el.style.setProperty('--dx', '0px'); el.style.setProperty('--dy', '0px');
+        setTimeout(function () { el.classList.remove('is-back'); }, 360);
+      }
+    }
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('click', function (e) {
+      var dragged = pointerFed; pointerFed = false;
+      if (dragged && e.detail !== 0) return;                   // 刚才是用指针拖完放下的，那一下已经喂过了
+      feed(file);                                              // 键盘的回车/空格，触屏的一下点按
+    });
+  });
+
+  /* 它本身：点一下会开心；按住拖动就拎起来（肚子里有东西时只点得） */
+  var press = null, frame = 0, tx = 0, ty = 0, gx = 0, gy = 0, shakes = 0, lastX = 0, lastT = 0, lastDir = 0, dropped = false;
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(v, hi)); }
+  function follow() {
+    if (!hung) return;
+    tx += (gx - tx) * .3; ty += (gy - ty) * .3;
+    desk.style.setProperty('--tx', tx.toFixed(1) + 'px');
+    desk.style.setProperty('--ty', ty.toFixed(1) + 'px');
+    frame = requestAnimationFrame(follow);
+  }
+  hit.addEventListener('pointerdown', function (e) {
+    ['h-hang', 'h-land', 'h-dizzy'].forEach(preload);
+    dropped = false;
+    if (e.button !== 0 || coarse.matches || busy || hung || k > 0) return;
+    press = { id: e.pointerId, x0: e.clientX, y0: e.clientY };
+    try { hit.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  hit.addEventListener('pointermove', function (e) {
+    if (!press || e.pointerId !== press.id) return;
+    if (!hung) {
+      if (Math.hypot(e.clientX - press.x0, e.clientY - press.y0) < 8) return;
+      hung = true; dropped = true;
+      desk.classList.add('is-hung');
+      bubble.hidden = true;
+      show('h-hang');
+      tx = ty = 0; shakes = 0; lastDir = 0; lastX = e.clientX; lastT = e.timeStamp;
+      cancelAnimationFrame(frame); frame = requestAnimationFrame(follow);
+    }
+    var r = desk.getBoundingClientRect();
+    // 尖尖的那头跟着指针走：停在原地时它 pointer 在 (50%, 9%)
+    gx = clamp(e.clientX - r.left - r.width * .5, -r.width * .22, r.width * .22);
+    gy = clamp(e.clientY - r.top - r.height * .09, -r.height * .07, r.height * .3);
+    var t = e.timeStamp, v = (e.clientX - lastX) / Math.max(1, t - lastT);
+    if (Math.abs(v) > .6) { var dir = v > 0 ? 1 : -1; if (lastDir && dir !== lastDir) shakes++; lastDir = dir; }
+    lastX = e.clientX; lastT = t;
+  });
+  function release(e) {
+    if (!press || e.pointerId !== press.id) return;
+    press = null;
+    if (!hung) return;                     // 只是点了一下：随后的 click 去摸它
+    hung = false;
+    cancelAnimationFrame(frame);
+    var dizzy = shakes >= 5;
+    desk.classList.add('is-falling');
+    desk.style.setProperty('--tx', '0px'); desk.style.setProperty('--ty', '0px');
+    setTimeout(function () {
+      desk.classList.remove('is-hung', 'is-falling');
+      desk.style.removeProperty('--tx'); desk.style.removeProperty('--ty');
+      show('h-land').then(function (ok) {
+        if (!ok) { dropped = false; return Promise.resolve(); }
+        if (!dizzy) return Promise.resolve();
+        say(pick(said.dizzy, nDizzy++));
+        return show('h-dizzy');
+      }).then(function () { dropped = false; if (!busy && !hung) rest(); });
+    }, 480);
+  }
+  hit.addEventListener('pointerup', release);
+  hit.addEventListener('pointercancel', release);
+  hit.addEventListener('click', function (e) {
+    if (dropped) { dropped = false; return; }    // 刚才是拎着放下，不算摸
+    petIt();
+  });
+
+  /* 开场：它跳进来，落定；之后的动图等页面闲下来再取 */
+  if (!motionOff && document.visibilityState !== 'hidden') {
+    show('h-enter').then(function (ok) { if (ok) rest(); });
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && !motionOff && !pet.dataset.on) rest();
+  });
+  window.addEventListener('load', function () {
+    ['h-open1', 'h-open2', 'h-open3', 'h-eat1', 'h-eat2', 'h-eat3', 'h-full1', 'h-full2', 'h-full3', 'h-burp3'].forEach(function (n, i) {
+      setTimeout(preload, i * 300, n);
+    });
+    setTimeout(function () { ['h-hang', 'h-land', 'h-dizzy'].forEach(preload); }, 5000);
+  });
+
+  /* ---------- 各节的演示：进了视野放一次，再进来再放；点角上的按钮重放 ---------- */
+  [].forEach.call(document.querySelectorAll('.again'), function (b) {
+    b.addEventListener('click', function () {
+      var box = b.closest('.desk');
+      play(box.querySelector('img.clip'), box.dataset.shot);
+    });
+  });
+  if ('IntersectionObserver' in window) {
+    var near = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) { if (en.isIntersecting) preload(en.target.dataset.shot); });
+    }, { rootMargin: '700px' });
+    var seen = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.target.dataset.shot) return;
+        var img = en.target.querySelector('img.clip');
+        if (en.isIntersecting) play(img, en.target.dataset.shot);
+        else if (img) img.dataset.on = '';        // 下次再进到视野里，从头放
+      });
+    }, { threshold: .4 });
+    [].forEach.call(document.querySelectorAll('.desk[data-shot]'), function (box) { near.observe(box); seen.observe(box); });
+  }
+
+  /* 五种去向：点一项，左边的画面换成那一段 */
+  var JOBS = {
+    trash: { name: '删除', clip: 'j-trash', say: '嗝～「周报.txt」消化完了，在废纸篓里' },
+    send: { name: '送到文件夹', clip: 'j-send', say: '嗖！3 个都送到「归档」啦～' },
+    read: { name: '认字', clip: 'j-read', say: '认出 128 个字，已经帮你复制好啦～' },
+    pack: { name: '打包', clip: 'j-pack', say: '呸！打包成「归档.zip」，放在原来的地方啦～' },
+    hold: { name: '先拿着', clip: 'j-hold', say: '拿好啦，要用时从我肚子里拖出来～' }
+  };
+  var jobBubble = document.getElementById('job-bubble');
+  var jobCap = document.getElementById('job-cap');
+  var rows = [].slice.call(document.querySelectorAll('.job'));
+  rows.forEach(function (li) {
+    var btn = li.querySelector('button'), job = JOBS[li.dataset.job];
+    function choose() {
+      rows.forEach(function (o) { o.classList.remove('is-on'); o.querySelector('button').setAttribute('aria-pressed', 'false'); });
+      li.classList.add('is-on'); btn.setAttribute('aria-pressed', 'true');
+      jobBubble.textContent = job.say; pop(jobBubble);
+      jobCap.textContent = '选了「' + job.name + '」之后。';
+      document.getElementById('job-desk').dataset.shot = job.clip;
+      play(document.getElementById('job-img'), job.clip);
+    }
+    btn.addEventListener('click', choose);
+    li.addEventListener('click', function (e) { if (!btn.contains(e.target)) choose(); });
+  });
+
+  /* 照顾它 */
+  var careBubble = document.getElementById('care-bubble');
+  var careCount = {};
+  [].forEach.call(document.querySelectorAll('.care-btn'), function (b) {
+    b.addEventListener('click', function () {
+      [].forEach.call(document.querySelectorAll('.care-btn'), function (o) { o.setAttribute('aria-pressed', 'false'); });
+      b.setAttribute('aria-pressed', 'true');
+      var lines = b.dataset.say.split('|'), n = careCount[b.dataset.clip] || 0;   // 一句一句轮着来
+      careCount[b.dataset.clip] = n + 1;
+      careBubble.textContent = pick(lines, n);
+      careBubble.hidden = false; pop(careBubble);
+      document.getElementById('care-desk').dataset.shot = b.dataset.clip;
+      play(document.getElementById('care-img'), b.dataset.clip);
+    });
+  });
+
+  /* 外观：换颜色 */
+  var lookClip = document.getElementById('look-clip');
+  var lookStill = document.getElementById('look-preview');
+  var caption = document.getElementById('look-caption');
+  var swatches = [].slice.call(document.querySelectorAll('.swatch input'));
+  var lookShown = false;
+  function boing(el) { if (motionOff) return; el.classList.remove('is-boing'); void el.offsetWidth; el.classList.add('is-boing'); }
+  function showColour(input) {
+    var origin = input.value.indexOf('pet-idle') > -1;          // 原色：放活的那一段；别的颜色：真实的静态画面
+    lookClip.hidden = !origin; lookStill.hidden = origin;
+    lookClip.alt = input.getAttribute('alt'); lookStill.src = input.value; lookStill.alt = input.getAttribute('alt');
+    caption.textContent = input.getAttribute('cap');
+    if (!origin) return;
+    if (!motionOff && lookShown) play(lookClip, 'h-idle'); else { lookClip.dataset.on = ''; lookClip.src = poster('h-idle'); }
+    boing(lookClip);
+  }
+  swatches.forEach(function (input) {
+    input.addEventListener('change', function () { if (input.checked) showColour(input); });
+  });
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        lookShown = en.isIntersecting;
+        if (swatches[0].checked) {
+          if (lookShown && !motionOff) play(lookClip, 'h-idle'); else { lookClip.dataset.on = ''; lookClip.src = poster('h-idle'); }
+        }
+      });
+    }, { threshold: .3 }).observe(document.getElementById('look-desk'));
+  }
+
+  /* 动效开关（系统设了「减少动态」时一开始就是关着的） */
+  var toggle = document.getElementById('motion-toggle');
+  var toggleLabel = document.getElementById('motion-label');
+  function applyMotion(first) {
+    toggle.setAttribute('aria-pressed', motionOff ? 'true' : 'false');
+    toggleLabel.textContent = motionOff ? '播放动效' : '暂停动效';
+    document.documentElement.classList.toggle('no-motion', motionOff);
+    if (motionOff) {
+      seq++; cancelAnimationFrame(frame);
+      hung = false; busy = false;                                  // 肚子里有几个照旧，只是拎不成了
+      desk.classList.remove('is-hung', 'is-falling', 'is-aiming');
+      desk.style.removeProperty('--tx'); desk.style.removeProperty('--ty');
+      list.classList.remove('is-locked');
+      pet.dataset.on = ''; pet.src = poster(k ? 'h-full' + k : 'h-idle');
+      [].forEach.call(document.querySelectorAll('.desk[data-shot]'), function (box) {
+        var img = box.querySelector('img.clip');
+        if (img) { img.dataset.on = ''; img.src = poster(box.dataset.shot); }
+      });
+    } else if (!first) {                 // 一开始动效本来就在走（开场那一段），不用再起一次
+      rest();
+      if (lookShown && swatches[0].checked) play(lookClip, 'h-idle');
+    }
+  }
+  toggle.addEventListener('click', function () { motionOff = !motionOff; applyMotion(); });
+  if (reduce.addEventListener) reduce.addEventListener('change', function (e) { motionOff = e.matches; applyMotion(); });
+  applyMotion(true);
+
+  /* 进到视野里的东西轻轻落下来 */
+  [].forEach.call(document.querySelectorAll('.stagger'), function (group) {
+    [].forEach.call(group.querySelectorAll('.reveal'), function (el, i) { el.style.setProperty('--i', i); });
+  });
+  [].forEach.call(document.querySelectorAll('.job'), function (el, i) { el.style.setProperty('--i', i); });
+  if ('IntersectionObserver' in window) {
+    var reveal = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) { if (en.isIntersecting) { en.target.classList.add('is-in'); reveal.unobserve(en.target); } });
+    }, { rootMargin: '0px 0px -6% 0px' });
+    [].forEach.call(document.querySelectorAll('.reveal'), function (el) { reveal.observe(el); });
+  } else {
+    [].forEach.call(document.querySelectorAll('.reveal'), function (el) { el.classList.add('is-in'); });
+  }
+
+  /* 页眉贴顶以后描一条边 */
+  var head = document.getElementById('site-head');
+  var sentinel = document.createElement('div');
+  sentinel.setAttribute('aria-hidden', 'true');
+  head.parentNode.insertBefore(sentinel, head);
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (entries) { head.classList.toggle('is-stuck', !entries[0].isIntersecting); }).observe(sentinel);
+  }
+
+  /* 点页内链接：顺着滑过去（动效关着就直接到位）。只管鼠标点的这一下，键盘 Tab 这些照旧 */
+  [].forEach.call(document.querySelectorAll('a[href^="#"]:not(.skip-link)'), function (a) {
+    a.addEventListener('click', function (e) {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var id = a.getAttribute('href').slice(1), el = document.getElementById(id);
+      if (!el) return;
+      e.preventDefault();
+      el.scrollIntoView({ behavior: motionOff ? 'auto' : 'smooth', block: 'start' });
+      history.pushState(null, '', '#' + id);
+    });
+  });
+
+  /* 滚到了哪一节，目录里对应的那一项就做上记号 */
+  var navLinks = [].slice.call(head.querySelectorAll('nav a'));
+  if ('IntersectionObserver' in window) {
+    var spy = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        navLinks.forEach(function (a) {
+          if (a.getAttribute('href') === '#' + en.target.id) a.setAttribute('aria-current', 'true');
+          else a.removeAttribute('aria-current');
+        });
+      });
+    }, { rootMargin: '-45% 0px -50% 0px' });      // 一节越过屏幕中间，就算到了这一节
+    navLinks.forEach(function (a) {
+      var el = document.getElementById(a.getAttribute('href').slice(1));
+      if (el) spy.observe(el);
+    });
+  }
+
+  /* 设置：标签页（左右方向键、Home、End） */
+  var tabs = [].slice.call(document.querySelectorAll('#settings-tabs [role="tab"]'));
+  var panels = tabs.map(function (t) { return document.getElementById(t.getAttribute('aria-controls')); });
+  function select(i, focus) {
+    tabs.forEach(function (t, n) {
+      var on = n === i;
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      t.tabIndex = on ? 0 : -1;
+      panels[n].hidden = !on;
+      panels[n].classList.toggle('is-active', on);
+    });
+    if (focus) tabs[i].focus();
+  }
+  tabs.forEach(function (t, i) {
+    t.addEventListener('click', function () { select(i, false); });
+    t.addEventListener('keydown', function (e) {
+      var n = null;
+      if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') n = 0;
+      else if (e.key === 'End') n = tabs.length - 1;
+      if (n !== null) { e.preventDefault(); select(n, true); }
+    });
+  });
+
+  /* 下载：复制校验值 */
+  var copy = document.getElementById('copy-sha');
+  var status = document.getElementById('copy-status');
+  var sha = document.getElementById('sha').textContent.trim();
+  var label = document.getElementById('copy-label');
+  var timer = 0;
+  function report(ok) {
+    status.textContent = ok ? '已复制 SHA-256 校验值' : '没能自动复制，请手动选中校验值复制';
+    label.textContent = ok ? '已复制' : '没复制上';
+    clearTimeout(timer);
+    timer = setTimeout(function () { label.textContent = '复制'; }, 1800);
+  }
+  copy.addEventListener('click', function () {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(sha).then(function () { report(true); }, function () { fallback(); });
+    } else { fallback(); }
+    function fallback() {
+      var area = document.createElement('textarea');
+      var ok = false;
+      area.value = sha;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      document.body.removeChild(area);
+      copy.focus();
+      report(ok);
+    }
+  });
+
+  /* 不是 Mac 就提醒一句 */
+  var mac = /Mac/i.test(navigator.platform || '');
+  var iPad = mac && /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+  if (!mac || iPad) document.getElementById('not-mac').hidden = false;
+})();
+</script>
+</body>
+</html>
