@@ -20,7 +20,8 @@ final class Stomach {
     /// Where the files it is given go.
     enum Destination: Equatable, Sendable {
         case trash
-        case folder(URL)
+        /// Moved there, or only a copy of them.
+        case folder(URL, copying: Bool = false)
     }
 
     struct Meal: Identifiable, Equatable, Sendable {
@@ -109,8 +110,11 @@ final class Stomach {
         guard url.isFileURL, let print = Fingerprint(of: url) else { return .missing }
         if meals.contains(where: { $0.fingerprint.isSameItem(as: print) }) { return .alreadyEaten }
         if Self.isPrecious(url) { return .precious }
-        if Self.isLocked(url) { return .locked }
-        if case .folder(let folder) = destination {
+        var copying = false
+        if case .folder(_, let only) = destination { copying = only }
+        // What may not be taken away may still be copied.
+        if !copying, Self.isLocked(url) { return .locked }
+        if case .folder(let folder, _) = destination {
             guard Self.isFolder(folder) else { return .noFolder }
             let path = Self.canonicalPath(url), target = folder.resolvingSymlinksInPath().path
             if (path as NSString).deletingLastPathComponent == target || (target + "/").hasPrefix(path + "/") { return .alreadyThere }
@@ -145,11 +149,12 @@ final class Stomach {
     }
 
     /// Moves files to a folder, one after the other, at once: on the same disk that is a single step.
-    /// One that cannot be moved stays where it is. Returns where each has got to, `nil` for those.
-    /// Done on another thread, as to another disk it means copying.
-    func send(_ files: [URL], to folder: URL) async -> [URL?] {
+    /// One that cannot be moved stays where it is. With `copying` all of them do, and copies go there.
+    /// Returns where each, or its copy, has got to, `nil` for those that could not be sent.
+    /// Done on another thread, as to another disk even moving means copying.
+    func send(_ files: [URL], to folder: URL, copying: Bool = false) async -> [URL?] {
         await Task.detached(priority: .userInitiated) {
-            files.map { try? Self.move($0, into: folder) }
+            files.map { try? copying ? Self.copy($0, into: folder) : Self.move($0, into: folder) }
         }.value
     }
 
@@ -292,6 +297,32 @@ final class Stomach {
             return target
         }
         throw CocoaError(.fileWriteFileExists)
+    }
+
+    /// Puts a copy of a file into a folder, named as `move` does it. It is made out of sight, on the
+    /// same disk if possible, and only moved there once it is complete: nobody gets to see half a
+    /// file, and none is left there should it not work out.
+    @discardableResult
+    nonisolated static func copy(_ url: URL, into folder: URL) throws -> URL {
+        guard isFolder(folder) else { throw CocoaError(.fileNoSuchFile) }
+        let manager = FileManager.default
+        let work = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true)
+        defer { try? manager.removeItem(at: work) }
+        let copy = work.appendingPathComponent(url.lastPathComponent)
+        try manager.copyItem(at: url, to: copy)
+        // One that is locked, and a folder that may not be written to, cannot be moved, though it is
+        // only a copy: it is opened up for as long as that takes.
+        var info = stat()
+        guard lstat(copy.path, &info) == 0 else { throw CocoaError(.fileNoSuchFile) }
+        let flags = info.st_flags, mode = info.st_mode & 0o7777
+        let isLocked = flags & UInt32(UF_IMMUTABLE | UF_APPEND) != 0
+        let isShut = info.st_mode & S_IFMT == S_IFDIR && mode & S_IWUSR == 0
+        if isLocked { lchflags(copy.path, flags & ~UInt32(UF_IMMUTABLE | UF_APPEND)) }
+        if isShut { chmod(copy.path, mode | S_IWUSR) }
+        let place = try move(copy, into: folder)
+        if isShut { chmod(place.path, mode) }
+        if isLocked { lchflags(place.path, flags) }
+        return place
     }
 
     nonisolated static func isFolder(_ url: URL) -> Bool {

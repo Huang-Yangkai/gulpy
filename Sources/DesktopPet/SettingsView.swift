@@ -507,7 +507,9 @@ private struct FilesPage: View {
                 }
                 .pickerStyle(.segmented)
                 switch viewModel.job {
-                case .folder: folder
+                case .folder:
+                    folder
+                    Toggle(isOn: $preferences.sendsCopies) { Named("复制一份送过去", "原来的文件留在原处，不移动") }
                 case .trash:
                     Picker(selection: $preferences.digestionTime) {
                         ForEach(PetPreferences.digestionTimes, id: \.self) { Text(Self.name(for: $0)).tag($0) }

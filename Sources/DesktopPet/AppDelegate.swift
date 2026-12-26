@@ -637,7 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         switch slime.preferences.job {
         case .trash: break
         case .folder:
-            if case .folder(let folder) = slime.stomach.destination { return send(files, to: folder, at: point, slime) }
+            if case .folder(let folder, let copying) = slime.stomach.destination { return send(files, to: folder, copying: copying, at: point, slime) }
         case .read:
             let pictures = files.filter { refusal(for: $0, slime) == nil }
             guard !pictures.isEmpty else { return false }
@@ -841,9 +841,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         menu.addItem(.separator())
     }
 
-    /// Sends files to the slime's folder. They are on their way at once; that they go through the
+    /// Sends files, or copies of them, to a folder. They are on their way at once; that they go through the
     /// slime is only for show.
-    private func send(_ files: [URL], to folder: URL, at point: CGPoint, _ slime: Slime, refusals given: [Stomach.Refusal?]? = nil) -> Bool {
+    private func send(_ files: [URL], to folder: URL, copying: Bool = false, at point: CGPoint, _ slime: Slime,
+                      refusals given: [Stomach.Refusal?]? = nil) -> Bool {
         let refusals = given ?? files.map { refusal(for: $0, slime) }
         let sent = zip(files, refusals).filter { $0.1 == nil }.map(\.0)
         guard !sent.isEmpty, let pet = slime.pet else { return false }
@@ -856,7 +857,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         habitEngine?.feed()
         let started = Date()
         Task {
-            let places = await slime.stomach.send(sent, to: folder)
+            let places = await slime.stomach.send(sent, to: folder, copying: copying)
+            // Should that be the downloads folder, they are no new downloads.
+            downloads?.overlook(places.compactMap { $0 })
             let left = PetWindowController.swallowingTime(shown.count) - Date().timeIntervalSince(started)
             if left > 0 { try? await Task.sleep(for: .seconds(left)) }
             let arrived = zip(shown, places).filter { $0.1 != nil }.map(\.0.id)
@@ -864,7 +867,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
             if !arrived.isEmpty { slime.pet?.sendOff(arrived) }
             let stayed = zip(sent, places).filter { $0.1 == nil }.map(\.0)
             let refused = refusals.compactMap { $0 }.first
-            (slime.pet ?? petController)?.say(stayed.isEmpty ? refused.map(speech.refuses) ?? speech.sent(sent, to: folder, stayed: [])
+            (slime.pet ?? petController)?.say(stayed.isEmpty ? refused.map(speech.refuses) ?? speech.sent(sent, to: folder, stayed: [], copying: copying)
                 : speech.sent(sent, to: folder, stayed: stayed))
         }
         return true
@@ -1043,7 +1046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, HabitE
         slime.stomach.digestionTime = digestionOverride ?? preferences.digestionTime
         // Without a folder there is still somewhere meant for it: it then refuses, and says why.
         slime.stomach.destination = preferences.job == .folder
-            ? .folder(URL(fileURLWithPath: preferences.digestedFolderPath ?? "/dev/null")) : .trash
+            ? .folder(URL(fileURLWithPath: preferences.digestedFolderPath ?? "/dev/null"), copying: preferences.sendsCopies) : .trash
     }
 
     /// Shows what is in the file rather than its plain icon, where the system can.

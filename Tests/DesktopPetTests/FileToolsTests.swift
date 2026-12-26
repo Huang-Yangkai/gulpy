@@ -180,6 +180,28 @@ final class FileToolsTests: XCTestCase {
         XCTAssertEqual(try names(folder).filter { $0 != "stomachs" }, ["a.txt", "b.txt", "归档.zip"])
     }
 
+    @MainActor
+    func testOneThatSendsCopiesLeavesTheFileUntilToldToMoveIt() async throws {
+        let (_, slime, _) = try makeDelegate(.folder)
+        let target = folder.appendingPathComponent("归档", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        slime.preferences.digestedFolderPath = target.path
+        slime.preferences.sendsCopies = true
+        let url = try file("a.txt"), view = try XCTUnwrap(slime.pet?.spriteView)
+        XCTAssertEqual(view.draggingEntered(FakeDrag([url as NSURL])), .copy)
+        XCTAssertEqual(view.onFilesDropped?([url], CGPoint(x: 50, y: 50)), true)
+        for _ in 0..<100 where try names(target).isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(try names(target), ["a.txt"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+
+        slime.preferences.sendsCopies = false
+        XCTAssertEqual(view.draggingEntered(FakeDrag([url as NSURL])), .generic)
+        XCTAssertEqual(view.onFilesDropped?([url], CGPoint(x: 50, y: 50)), true)
+        for _ in 0..<100 where try names(target).count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(try names(target), ["a 2.txt", "a.txt"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     // MARK: Settings
 
     @MainActor

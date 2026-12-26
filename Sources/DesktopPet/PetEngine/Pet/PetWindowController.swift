@@ -205,6 +205,10 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
             self.openMouth()
             return true
         }
+        spriteView.copiesFiles = { [weak self] in
+            guard let preferences = self?.preferences else { return false }
+            return preferences.job == .folder && preferences.sendsCopies
+        }
         spriteView.onScrapOver = { [weak self] scrap in
             guard let self, !self.isHidden, self.onScrapOffered?(scrap) == true else {
                 self?.turnDownFood()
@@ -1324,7 +1328,7 @@ public final class PetWindowController: NSObject, SKViewDelegate, NSWindowDelega
             scene.glideFriction = SlimeBody.friction(for: preferences.groundFriction)
         case .climbs:
             if !preferences.climbs { climber.fall() }
-        case .name, .job, .digestedFolderPath, .digestionTime, .isAway,
+        case .name, .job, .digestedFolderPath, .sendsCopies, .digestionTime, .isAway,
              .visits, .collides, .sensesMac, .asksAboutDownloads, .downloadsFolderPath, .activity, .roamRadius, .soundEnabled, .soundVolume, .clickSound, .needsRate, .careEnabled, .personality, .launchAtLogin:
             // Read the moment they are used, or handled somewhere else.
             break

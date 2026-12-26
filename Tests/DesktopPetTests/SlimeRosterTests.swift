@@ -93,9 +93,11 @@ final class SlimeRosterTests: XCTestCase {
         second.job = .folder
         second.digestedFolderPath = "/tmp/a"
         second.digestionTime = 60
+        second.sendsCopies = true
         second.savedOrigin = CGPoint(x: 5, y: 6)
         XCTAssertEqual(first.scale, 1)
         XCTAssertEqual(first.job, .trash)
+        XCTAssertEqual([first, third].map(\.sendsCopies), [false, false])
         XCTAssertNil(third.digestedFolderPath)
         XCTAssertNil(first.savedOrigin)
 

@@ -41,6 +41,8 @@ public final class PetSpriteView: SKView, NSDraggingSource {
     public var onFilesOver: (([URL]) -> Bool)?
     public var onFilesLeft: (() -> Void)?
     public var onFilesDropped: (([URL], CGPoint) -> Bool)?
+    /// Whether it would only copy them, which the pointer then shows.
+    var copiesFiles: (() -> Bool)?
     /// The same for what is no file.
     var onScrapOver: ((Scrap) -> Bool)?
     var onScrapDropped: ((Scrap, CGPoint) -> Bool)?
@@ -220,9 +222,11 @@ public final class PetSpriteView: SKView, NSDraggingSource {
     }
 
     /// What to answer the drag with. The files are never copied or moved by the drag itself; `generic`
-    /// says just that, and the others are for sources that do not know it.
-    private static func operation(for drag: NSDraggingInfo) -> NSDragOperation {
-        for operation in [NSDragOperation.generic, .move, .copy, .link] where drag.draggingSourceOperationMask.contains(operation) {
+    /// says just that, and the others are for sources that do not know it. If the files are to stay
+    /// where they are, it is never a move: the source might then take them away itself.
+    private func operation(for drag: NSDraggingInfo) -> NSDragOperation {
+        let usual: [NSDragOperation] = [.generic, .move, .copy, .link], copying: [NSDragOperation] = [.copy, .generic, .link]
+        for operation in copiesFiles?() == true ? copying : usual where drag.draggingSourceOperationMask.contains(operation) {
             return operation
         }
         return []
@@ -240,7 +244,7 @@ public final class PetSpriteView: SKView, NSDraggingSource {
         scrap = nil
         guard onFilesOver?(files) == true else { return [] }
         hasFilesOver = true
-        return Self.operation(for: sender)
+        return operation(for: sender)
     }
 
     /// Never a move: that would have the other app delete the text.
@@ -249,7 +253,7 @@ public final class PetSpriteView: SKView, NSDraggingSource {
     }
 
     public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        !hasFilesOver ? [] : scrap == nil ? Self.operation(for: sender) : Self.scrapOperation(for: sender)
+        !hasFilesOver ? [] : scrap == nil ? operation(for: sender) : Self.scrapOperation(for: sender)
     }
 
     public override func draggingExited(_ sender: NSDraggingInfo?) { filesLeft() }

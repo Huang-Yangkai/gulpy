@@ -83,10 +83,13 @@ final class PetSpeech {
     }
 
     /// Files have been sent to a folder, but for those of which there is no telling where they went.
-    func sent(_ files: [URL], to folder: URL, stayed: [URL]) -> String {
+    func sent(_ files: [URL], to folder: URL, stayed: [URL], copying: Bool = false) -> String {
         let place = Self.short(folder.lastPathComponent)
         if let first = stayed.first {
             return stayed.count == 1 ? "「\(Self.short(first.lastPathComponent))」送不过去，还在原来的地方" : "有 \(stayed.count) 个送不过去，还在原来的地方"
+        }
+        if copying {
+            return "嗖！" + (files.count == 1 ? "「\(Self.short(files[0].lastPathComponent))」" : "\(files.count) 个都") + "复制到「\(place)」啦，原来的还在～"
         }
         guard files.count == 1 else { return "嗖！\(files.count) 个都送到「\(place)」啦～" }
         return "嗖！「\(Self.short(files[0].lastPathComponent))」送到「\(place)」啦～"

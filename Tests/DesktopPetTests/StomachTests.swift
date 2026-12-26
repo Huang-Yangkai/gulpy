@@ -289,6 +289,58 @@ final class StomachTests: XCTestCase {
     }
 
     @MainActor
+    func testACopyGoesThereAndTheFileStays() async throws {
+        let (stomach, trashed) = stomach()
+        let target = folder.appendingPathComponent("收件箱", isDirectory: true), whole = folder.appendingPathComponent("相册", isDirectory: true)
+        for new in [target, whole] { try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true) }
+        try "old".write(to: target.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "in it".write(to: whole.appendingPathComponent("1.txt"), atomically: true, encoding: .utf8)
+        let one = try file("a.txt", "new")
+        stomach.destination = .folder(target, copying: true)
+        XCTAssertEqual([one, whole].map { stomach.refusal(for: $0) }, [nil, nil])
+        let places = await stomach.send([one, whole, folder.appendingPathComponent("none.txt")], to: target, copying: true)
+        XCTAssertEqual(places.map { $0?.lastPathComponent }, ["a 2.txt", "相册", nil])
+        XCTAssertEqual(try String(contentsOf: one, encoding: .utf8), "new", "still there")
+        XCTAssertEqual(try String(contentsOf: whole.appendingPathComponent("1.txt"), encoding: .utf8), "in it")
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("a.txt"), encoding: .utf8), "old", "never replaced")
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("a 2.txt"), encoding: .utf8), "new")
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("相册/1.txt"), encoding: .utf8), "in it")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path).count, 3, "nothing half done is left")
+        XCTAssertEqual(trashed(), [])
+
+        // What is in there already is not doubled, nor is a folder copied into itself.
+        XCTAssertEqual(stomach.refusal(for: target.appendingPathComponent("a.txt")), .alreadyThere)
+        XCTAssertEqual(stomach.refusal(for: folder), .alreadyThere)
+    }
+
+    @MainActor
+    func testWhatCannotBeTakenAwayCanStillBeCopied() async throws {
+        let (stomach, _) = stomach()
+        let shut = folder.appendingPathComponent("shut", isDirectory: true), target = folder.appendingPathComponent("to", isDirectory: true)
+        for new in [shut, target] { try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true) }
+        let url = try file("shut/a.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shut.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.path) }
+        stomach.destination = .folder(target)
+        XCTAssertEqual(stomach.refusal(for: url), .locked)
+        stomach.destination = .folder(target, copying: true)
+        XCTAssertNil(stomach.refusal(for: url))
+        // Nor do a locked file and a folder that may not be written to get stuck on the way.
+        let locked = try file("锁.txt")
+        chflags(locked.path, UInt32(UF_IMMUTABLE))
+        let copies = [target.appendingPathComponent("锁.txt"), target.appendingPathComponent("shut")]
+        defer {
+            for file in [locked, copies[0]] { chflags(file.path, 0) }
+            chmod(copies[1].path, 0o755)
+        }
+        let places = await stomach.send([url, locked, shut], to: target, copying: true)
+        XCTAssertEqual(places.map { $0?.lastPathComponent }, ["a.txt", "锁.txt", "shut"])
+        XCTAssertEqual(try String(contentsOf: copies[1].appendingPathComponent("a.txt"), encoding: .utf8), "hello")
+        XCTAssertFalse(FileManager.default.isWritableFile(atPath: copies[1].path), "the copies are like the originals")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: copies[0].path)[.immutable] as? Bool, true)
+    }
+
+    @MainActor
     func testTheFolderIsAskedForOnceAndTheSettingsPersist() throws {
         let defaults = MemoryDefaults()
         let model = SettingsViewModel(preferences: PetPreferences(defaults: defaults))
@@ -306,10 +358,13 @@ final class StomachTests: XCTestCase {
         model.job = .folder
         XCTAssertEqual(asked, 2, "remembered meanwhile")
         model.preferences.digestionTime = 60
+        XCTAssertFalse(model.preferences.sendsCopies, "files are moved until told otherwise")
+        model.preferences.sendsCopies = true
         let reloaded = PetPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.job, .folder)
         XCTAssertEqual(reloaded.digestedFolderPath, folder.path)
         XCTAssertEqual(reloaded.digestionTime, 60)
+        XCTAssertTrue(reloaded.sendsCopies)
     }
 
     // MARK: A file on its way
@@ -503,6 +558,9 @@ final class StomachTests: XCTestCase {
         XCTAssertEqual(left, 1, "eaten, not taken away")
 
         XCTAssertEqual(view.draggingEntered(FakeDrag([NSURL(string: "https://example.com")!])), [])
+        view.copiesFiles = { true }
+        XCTAssertEqual(view.draggingEntered(drag), .copy, "never a move, which might have the other app take the file away")
+        XCTAssertEqual(view.draggingUpdated(drag), .copy)
         view.onFilesOver = { _ in false }
         XCTAssertEqual(view.draggingEntered(drag), [], "it does not want it")
     }

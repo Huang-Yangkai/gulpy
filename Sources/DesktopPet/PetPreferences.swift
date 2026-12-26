@@ -36,12 +36,12 @@ public final class PetPreferences {
     public enum Key: String, CaseIterable {
         case scale, alwaysOnTop, roamingEnabled, activity, roamRadius, clickSound, needsRate, personality, launchAtLogin,
              bodyColorHex, opacity, soundEnabled, soundVolume, refractionEnabled, glassUsesScreenCapture, showMessages,
-             keepsHours, job, digestedFolderPath, digestionTime, name, careEnabled, dressesUp, visits, climbs, collides, groundIsFixed, groundHeight, groundFriction, sensesMac, asksAboutDownloads, downloadsFolderPath, colourDepth, isAway
+             keepsHours, job, digestedFolderPath, sendsCopies, digestionTime, name, careEnabled, dressesUp, visits, climbs, collides, groundIsFixed, groundHeight, groundFriction, sensesMac, asksAboutDownloads, downloadsFolderPath, colourDepth, isAway
 
         /// Whether each slime has its own.
         var isOwn: Bool {
             switch self {
-            case .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime, .isAway: return true
+            case .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .sendsCopies, .digestionTime, .isAway: return true
             default: return false
             }
         }
@@ -196,6 +196,10 @@ public final class PetPreferences {
     public var digestedFolderPath: String? {
         didSet { if digestedFolderPath != oldValue { changed(.digestedFolderPath) } }
     }
+    /// Whether that folder gets a copy of each file, and the file itself stays where it is.
+    public var sendsCopies: Bool {
+        didSet { if sendsCopies != oldValue { changed(.sendsCopies) } }
+    }
     /// How long a file takes to digest on its way to the Trash, in seconds: one of `digestionTimes`.
     public var digestionTime: Double {
         didSet { if digestionTime != oldValue { changed(.digestionTime) } }
@@ -268,6 +272,7 @@ public final class PetPreferences {
         let sends = defaults.object(forKey: slime.map { "desktoppet.slime.\($0).digestedToFolder" } ?? "desktoppet.pref.digestedToFolder") as? Bool
         job = (defaults.object(forKey: defaultsKey(.job)) as? String).flatMap(Job.init(rawValue:)) ?? (sends == true ? .folder : .trash)
         digestedFolderPath = defaults.object(forKey: defaultsKey(.digestedFolderPath)) as? String
+        sendsCopies = flag(.sendsCopies) ?? false
         digestionTime = number(.digestionTime).flatMap { Self.digestionTimes.contains($0) ? $0 : nil } ?? 600
         isAway = flag(.isAway) ?? false
         name = defaults.object(forKey: defaultsKey(.name)) as? String
@@ -303,7 +308,7 @@ public final class PetPreferences {
         case .sensesMac: sensesMac = other.sensesMac
         case .asksAboutDownloads: asksAboutDownloads = other.asksAboutDownloads
         case .downloadsFolderPath: downloadsFolderPath = other.downloadsFolderPath
-        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .digestionTime, .isAway: break
+        case .clickSound, .name, .scale, .bodyColorHex, .opacity, .colourDepth, .job, .digestedFolderPath, .sendsCopies, .digestionTime, .isAway: break
         }
     }
 
@@ -416,6 +421,7 @@ public final class PetPreferences {
             if let downloadsFolderPath { defaults.set(downloadsFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
         case .digestedFolderPath:
             if let digestedFolderPath { defaults.set(digestedFolderPath, forKey: name) } else { defaults.removeObject(forKey: name) }
+        case .sendsCopies: defaults.set(sendsCopies, forKey: name)
         case .digestionTime: defaults.set(digestionTime, forKey: name)
         case .isAway: defaults.set(isAway, forKey: name)
         }
