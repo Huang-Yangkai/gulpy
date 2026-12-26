@@ -5,7 +5,10 @@ import XCTest
 final class GroundTests: XCTestCase {
     @MainActor
     private func makePet(fixed: Bool = true, height: Double = 0) throws -> (PetWindowController, CGRect) {
+        let before = PetScene.defaultUsesSlime
         PetScene.defaultUsesSlime = true
+        // Put back afterwards, or the classes that run on after this one get slime too.
+        addTeardownBlock { @MainActor in PetScene.defaultUsesSlime = before }
         let preferences = PetPreferences(defaults: MemoryDefaults())
         preferences.climbs = false
         preferences.roamingEnabled = false

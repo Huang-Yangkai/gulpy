@@ -559,14 +559,18 @@ final class PetBehaviorTests: XCTestCase {
             preferences: PetPreferences(defaults: MemoryDefaults())
         )
         var sounds: [PetSound] = []
-        controller.onSound = { sounds.append($0) }
+        let landed = expectation(description: "let go of")
+        controller.onSound = {
+            sounds.append($0)
+            // Once: a second landing while the test is being packed up would be an over-fulfilment.
+            if $0 == .land, sounds.count == 2 { landed.fulfill() }
+        }
 
         controller.demoCarry()
 
         XCTAssertEqual(sounds, [.lift], "the moment it is picked up")
-        let done = expectation(description: "let go of")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { done.fulfill() }
-        wait(for: [done], timeout: 5)
+        // Letting go is timed on the main thread, which runs late on a busy Mac: wait for the sound itself.
+        wait(for: [landed], timeout: 15)
         XCTAssertEqual(sounds, [.lift, .land], "and when it has been set down")
     }
 

@@ -9,7 +9,10 @@ final class StandingStillTests: XCTestCase {
     private var time: TimeInterval = 1000
 
     private func makePet(scale: Double = 0.5) throws -> PetWindowController {
+        let before = PetScene.defaultUsesSlime
         PetScene.defaultUsesSlime = true
+        // Put back afterwards, or the classes that run on after this one get slime too.
+        addTeardownBlock { @MainActor in PetScene.defaultUsesSlime = before }
         let preferences = PetPreferences(defaults: MemoryDefaults())
         preferences.soundEnabled = false
         preferences.roamingEnabled = false

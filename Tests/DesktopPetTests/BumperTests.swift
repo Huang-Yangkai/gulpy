@@ -6,7 +6,10 @@ final class BumperTests: XCTestCase {
     /// As many pets as places, on the same ground, each its window's left edge there.
     @MainActor
     private func makePets(at places: [CGFloat], collides: Bool = true, roams: Bool = false) throws -> (Company, [PetWindowController]) {
+        let before = PetScene.defaultUsesSlime
         PetScene.defaultUsesSlime = true
+        // Put back afterwards, or the classes that run on after this one get slime too.
+        addTeardownBlock { @MainActor in PetScene.defaultUsesSlime = before }
         let pets = try places.map { x in
             let preferences = PetPreferences(defaults: MemoryDefaults())
             preferences.collides = collides

@@ -6,7 +6,10 @@ final class CompanyTests: XCTestCase {
     /// As many pets as places, on the same ground, each its window's left edge there.
     @MainActor
     private func makeCompany(at places: [CGFloat], visits: Bool = true) throws -> (Company, [PetWindowController]) {
+        let before = PetScene.defaultUsesSlime
         PetScene.defaultUsesSlime = true
+        // Put back afterwards, or the classes that run on after this one get slime too.
+        addTeardownBlock { @MainActor in PetScene.defaultUsesSlime = before }
         let pets = try places.map { x in
             let preferences = PetPreferences(defaults: MemoryDefaults())
             preferences.visits = visits

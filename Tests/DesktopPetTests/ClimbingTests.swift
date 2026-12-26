@@ -25,7 +25,10 @@ final class ClimbingTests: XCTestCase {
 
     @MainActor
     private func makePet() throws -> (PetWindowController, Desk, CGRect) {
+        let before = PetScene.defaultUsesSlime
         PetScene.defaultUsesSlime = true
+        // Put back afterwards, or the classes that run on after this one get slime too.
+        addTeardownBlock { @MainActor in PetScene.defaultUsesSlime = before }
         let preferences = PetPreferences(defaults: MemoryDefaults())
         preferences.soundEnabled = false
         let pet = try PetWindowController(character: try XCTUnwrap(CharacterStore().active), preferences: preferences)
