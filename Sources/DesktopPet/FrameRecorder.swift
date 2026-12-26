@@ -25,12 +25,18 @@ enum FrameRecorder {
                     queue.async { try? handle?.close() }
                     return
                 }
-                guard let image = pet.spriteView.texture(from: pet.scene)?.cgImage() else { return }
+                guard let texture = pet.spriteView.texture(from: pet.scene) else { return }
                 let frame = pet.window.frame
                 let name = String(format: "f%05d.png", number)
                 number += 1
                 let line = String(format: "%@ %.4f %.1f %.1f %.1f %.1f\n", name, now, frame.minX, frame.minY, frame.width, frame.height)
+                // The texture is a snapshot, so it comes out the same whenever it is turned into an image.
+                // That is left to the queue: `cgImage()` takes some 90 ms however large the texture, as
+                // SpriteKit sets up a new Core Image context for each, and on the main thread it held the
+                // timer back to 10 frames a second. The files therefore keep arriving for a while after
+                // the recording is over.
                 queue.async {
+                    let image = texture.cgImage()
                     let url = folder.appendingPathComponent(name) as CFURL
                     if let destination = CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil) {
                         CGImageDestinationAddImage(destination, image, nil)
