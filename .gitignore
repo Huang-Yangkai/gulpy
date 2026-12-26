@@ -2,3 +2,11 @@
 .build/
 dist/
 .DS_Store
+
+# Agent tools' working files
+.v2c/
+.video_agent/
+.playwright-mcp/
+
+# The installer on the download page is built by scripts/make-dmg.sh, not kept in git
+官网/*.dmg
