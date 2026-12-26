@@ -120,7 +120,7 @@ Sources/DesktopPet/
   FrameRecorder.swift                  开发用的逐帧录制
 Tests/DesktopPetTests/                 测试
 Support/                               Info.plist 和应用图标
-scripts/                               build-app.sh、make-dmg.sh，以及画出美术、合成音效的脚本
+scripts/                               build-app.sh、make-dmg.sh、update-site.sh，以及画出美术、合成音效的脚本
 docs/                                  设计笔记
 官网/                                  下载页的源码：一个 index.html 和 assets/
 ```
@@ -133,7 +133,16 @@ docs/                                  设计笔记
 
 ### 下载页
 
-`官网/index.html` 是一个单文件的静态页面（样式和脚本都写在里面），用任何静态服务器都能托管，直接双击打开也行。页面上的动图在 `官网/assets/anim/`。发布新版本时，把 `scripts/make-dmg.sh` 生成的 DMG 放到 `index.html` 旁边，再把页面里的版本号和 SHA-256 改成新的。
+`官网/index.html` 是一个单文件的静态页面（样式和脚本都写在里面），用任何静态服务器都能托管，直接双击打开也行。页面上的动图在 `官网/assets/anim/`。
+
+发布新版本时：
+
+```bash
+scripts/make-dmg.sh       # 先生成安装包
+scripts/update-site.sh    # 改好页面里的版本号、大小和 SHA-256，并把安装包放到 index.html 旁边
+```
+
+然后部署整个 `官网/` 文件夹。线上的 `assets/` 会被浏览器缓存一年，所以换图时要换一个文件名，否则来过的人看到的还是旧图。
 
 ## 致谢
 
